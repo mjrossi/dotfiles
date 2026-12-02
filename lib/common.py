@@ -143,15 +143,18 @@ class StateManager:
         item_type: str,
         source: str,
         dest: Path,
-        backup_created: bool,
         backup_path: Path | None = None,
     ) -> None:
-        """Add (or replace) an installation record, keyed by destination."""
+        """Add (or replace) an installation record, keyed by destination.
+
+        `backup_created` is still written for readers of the state file, but
+        it is derived from `backup_path`, the only thing uninstall acts on.
+        """
         record = {
             'type': item_type,
             'source': source,
             'destination': str(dest),
-            'backup_created': backup_created,
+            'backup_created': backup_path is not None,
             'backup_path': str(backup_path) if backup_path is not None else None,
             'timestamp': datetime.now().isoformat(),
         }
@@ -162,7 +165,7 @@ class StateManager:
                 # must not erase the backup the first install recorded. That
                 # file is still the user's pre-dotfiles content, and uninstall
                 # needs its exact path to put it back.
-                if backup_path is None and not backup_created and existing.get('backup_path'):
+                if backup_path is None and existing.get('backup_path'):
                     record['backup_path'] = existing['backup_path']
                     record['backup_created'] = True
                 self.installations[i] = record

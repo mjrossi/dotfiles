@@ -62,7 +62,7 @@ class TestStateManagerClear(unittest.TestCase):
 
     def test_clear_removes_existing_state_file(self):
         state = StateManager(state_file=self.state_file)
-        state.add('dir', 'fish', Path('/home/.config/fish'), backup_created=False)
+        state.add('dir', 'fish', Path('/home/.config/fish'))
         state.save()
         self.assertTrue(self.state_file.exists())
 
@@ -183,7 +183,7 @@ class TestStateManagerEnvOverride(unittest.TestCase):
         with mock.patch.dict('os.environ', {'DOTFILES_STATE_FILE': str(override)}):
             state = StateManager()
             self.assertEqual(state.state_file, override)
-            state.add('dir', 'fish', Path('/anywhere'), backup_created=False)
+            state.add('dir', 'fish', Path('/anywhere'))
             state.save()
 
         self.assertTrue(override.exists())
@@ -209,8 +209,8 @@ class TestStateManagerDedup(unittest.TestCase):
     def test_duplicate_destinations_are_merged_keeping_latest(self):
         state = StateManager(state_file=self.state_file)
         dest = Path('/home/.config/fish')
-        state.add('dir', 'fish', dest, backup_created=False)
-        state.add('dir', 'fish', dest, backup_created=True)
+        state.add('dir', 'fish', dest)
+        state.add('dir', 'fish', dest, backup_path=Path('/home/.config/fish.bak'))
         state.save()
 
         records = StateManager(state_file=self.state_file).load()
@@ -284,8 +284,8 @@ class TestStatePrune(unittest.TestCase):
         shutil.rmtree(self.test_dir)
 
     def test_drops_unconfigured_source_without_symlink(self):
-        self.state.add('dir', 'fish', self.root / 'fish', backup_created=False)
-        self.state.add('dir', 'launchd', self.root / 'LaunchAgents', backup_created=False)
+        self.state.add('dir', 'fish', self.root / 'fish')
+        self.state.add('dir', 'launchd', self.root / 'LaunchAgents')
 
         orphaned = self.state.prune({'fish'}, self.dotfiles_dir)
 
@@ -299,7 +299,7 @@ class TestStatePrune(unittest.TestCase):
         dest = self.root / 'LaunchAgents'
         dest.symlink_to(self.dotfiles_dir / 'launchd')
         self.state.add(
-            'dir', 'launchd', dest, backup_created=True,
+            'dir', 'launchd', dest,
             backup_path=self.root / 'LaunchAgents.bak',
         )
 

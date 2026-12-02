@@ -96,13 +96,7 @@ def process_item(
         logger.success("Created symlink", indent=True)
         counters['installed'] += 1
         if not args.dry_run:
-            state.add(
-                kind,
-                source_name,
-                dest,
-                backup_created=backup is not None,
-                backup_path=backup,
-            )
+            state.add(kind, source_name, dest, backup_path=backup)
     else:
         counters['errors'] += 1
 
