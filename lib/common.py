@@ -197,21 +197,39 @@ class StateManager:
         if not self.state_file.exists():
             return self.installations
 
-        try:
-            with open(self.state_file, 'r') as f:
-                state = json.load(f)
-        except json.JSONDecodeError as e:
-            msg = f"Could not parse state file: {e}"
+        def warn(msg: str) -> None:
             if logger:
                 logger.warning(msg)
             else:
                 print(f"Warning: {msg}", file=sys.stderr)
+
+        try:
+            with open(self.state_file, 'r') as f:
+                state = json.load(f)
+        except json.JSONDecodeError as e:
+            warn(f"Could not parse state file: {e}")
             return self.installations
 
-        self.installations = [
-            self._migrate_record(record) for record in state.get('installed', [])
-        ]
+        records = state.get('installed', []) if isinstance(state, dict) else None
+        if not isinstance(records, list):
+            warn(f"State file has an unexpected shape, ignoring it: {self.state_file}")
+            return self.installations
+
+        for record in records:
+            if not self._is_valid_record(record):
+                warn(f"Skipping malformed state record: {record!r}")
+                continue
+            self.installations.append(self._migrate_record(record))
         return self.installations
+
+    @staticmethod
+    def _is_valid_record(record: Any) -> bool:
+        """A record needs string source and destination; everything keys on them."""
+        return (
+            isinstance(record, dict)
+            and isinstance(record.get('source'), str)
+            and isinstance(record.get('destination'), str)
+        )
 
     @staticmethod
     def _migrate_record(record: dict[str, Any]) -> dict[str, Any]:

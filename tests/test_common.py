@@ -108,6 +108,68 @@ class TestStateManagerMalformedJson(unittest.TestCase):
         self.assertEqual(records, [])
 
 
+    def _load_quietly(self):
+        state = StateManager(state_file=self.state_file)
+        with redirect_stderr(io.StringIO()) as captured:
+            records = state.load()
+        return records, captured.getvalue()
+
+    def test_load_ignores_non_object_top_level(self):
+        for payload in ([], [{'source': 'fish'}], "text", 3):
+            self.state_file.write_text(json.dumps(payload))
+            records, err = self._load_quietly()
+            self.assertEqual(records, [], f"payload {payload!r}")
+            self.assertIn("unexpected shape", err)
+
+    def test_load_ignores_non_list_installed(self):
+        self.state_file.write_text(json.dumps({'version': '1.1', 'installed': {}}))
+        records, err = self._load_quietly()
+        self.assertEqual(records, [])
+        self.assertIn("unexpected shape", err)
+
+    def test_load_skips_malformed_records_and_keeps_good_ones(self):
+        good = {
+            'type': 'dir', 'source': 'fish', 'destination': '/tmp/x/fish',
+            'backup_created': False, 'backup_path': None, 'timestamp': 't',
+        }
+        # A 1.0-shaped record missing destination used to KeyError in migration.
+        bad = [
+            'not a dict',
+            {'source': 'nvim', 'backup_created': True},
+            {'destination': '/tmp/x/nvim'},
+            {'source': 1, 'destination': '/tmp/x/nvim'},
+        ]
+        self.state_file.write_text(json.dumps({'version': '1.0', 'installed': bad + [good]}))
+        records, err = self._load_quietly()
+        self.assertEqual(records, [good])
+        self.assertEqual(err.count("Skipping malformed state record"), len(bad))
+
+    def test_prune_after_skipping_malformed_records_does_not_raise(self):
+        self.state_file.write_text(json.dumps({'installed': [{'source': 'fish'}]}))
+        state = StateManager(state_file=self.state_file)
+        with redirect_stderr(io.StringIO()):
+            state.load()
+        self.assertEqual(state.prune({'fish'}, Path(self.test_dir)), [])
+
+
+class TestClaudeSkillsMatchRepo(unittest.TestCase):
+    """CLAUDE_SKILLS and claude/skills/ must list the same skills."""
+
+    def test_tuple_matches_skill_directories(self):
+        from lib.common import CLAUDE_SKILLS
+        skills_dir = Path(__file__).parent.parent / 'claude' / 'skills'
+        on_disk = {p.name for p in skills_dir.iterdir() if p.is_dir()}
+        self.assertEqual(len(CLAUDE_SKILLS), len(set(CLAUDE_SKILLS)), "duplicate entries")
+        self.assertEqual(set(CLAUDE_SKILLS) - on_disk, set(), "in tuple, no directory")
+        self.assertEqual(on_disk - set(CLAUDE_SKILLS), set(), "directory not in tuple")
+
+    def test_each_skill_has_skill_md(self):
+        from lib.common import CLAUDE_SKILLS
+        skills_dir = Path(__file__).parent.parent / 'claude' / 'skills'
+        for name in CLAUDE_SKILLS:
+            self.assertTrue((skills_dir / name / 'SKILL.md').is_file(), name)
+
+
 class TestStateManagerEnvOverride(unittest.TestCase):
     """StateManager respects DOTFILES_STATE_FILE env var for isolation."""
 
