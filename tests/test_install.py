@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from tests._helpers import DotfilesTestCase
 
 from lib.common import (
-    backup_path, restore_backup, create_symlink, is_managed_symlink,
+    backup_path, create_symlink, is_managed_symlink,
     Logger, StateManager
 )
 import install
@@ -118,60 +118,6 @@ class TestInstallWithExistingConfigs(DotfilesTestCase):
 
         self.assertEqual(backup1.name, "fish.bak")
         self.assertEqual(backup2.name, "fish.bak.1")
-
-
-class TestRestoreBackupNumbered(unittest.TestCase):
-    """Test that restore_backup picks the most recent (highest-numbered) backup."""
-
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.config_dir = Path(self.test_dir) / ".config"
-        self.config_dir.mkdir()
-        self.logger = Logger(verbose=False)
-
-    def tearDown(self):
-        shutil.rmtree(self.test_dir)
-
-    def test_restore_picks_highest_numbered_backup(self):
-        """With .bak, .bak.1, .bak.2 -- restore should pick .bak.2 (newest)."""
-        dest = self.config_dir / "fish"
-
-        bak = self.config_dir / "fish.bak"
-        bak.mkdir()
-        (bak / "config.fish").write_text("# oldest")
-
-        bak1 = self.config_dir / "fish.bak.1"
-        bak1.mkdir()
-        (bak1 / "config.fish").write_text("# middle")
-
-        bak2 = self.config_dir / "fish.bak.2"
-        bak2.mkdir()
-        (bak2 / "config.fish").write_text("# newest")
-
-        result = restore_backup(dest, dry_run=False, logger=self.logger)
-
-        self.assertTrue(result)
-        self.assertTrue(dest.exists())
-        self.assertEqual((dest / "config.fish").read_text(), "# newest")
-        # .bak.2 should be gone (moved to dest), .bak and .bak.1 remain
-        self.assertFalse(bak2.exists())
-        self.assertTrue(bak.exists())
-        self.assertTrue(bak1.exists())
-
-    def test_restore_falls_back_to_bak_when_no_numbered(self):
-        """With only .bak (no numbered), restore should pick .bak."""
-        dest = self.config_dir / "fish"
-
-        bak = self.config_dir / "fish.bak"
-        bak.mkdir()
-        (bak / "config.fish").write_text("# only backup")
-
-        result = restore_backup(dest, dry_run=False, logger=self.logger)
-
-        self.assertTrue(result)
-        self.assertTrue(dest.exists())
-        self.assertEqual((dest / "config.fish").read_text(), "# only backup")
-        self.assertFalse(bak.exists())
 
 
 class TestZellijSpecialHandling(DotfilesTestCase):
@@ -303,14 +249,15 @@ class TestStatePreservation(unittest.TestCase):
         """Test that existing state records are preserved when new items are added."""
         # Create initial state with some items
         state = StateManager(state_file=self.state_file)
-        state.add('dir', 'fish', Path('/home/.config/fish'), backup_created=True)
-        state.add('dir', 'nvim', Path('/home/.config/nvim'), backup_created=False)
+        state.add('dir', 'fish', Path('/home/.config/fish'),
+                  backup_path=Path('/home/.config/fish.bak'))
+        state.add('dir', 'nvim', Path('/home/.config/nvim'))
         state.save()
 
         # Simulate re-install: load existing state, add new item
         state2 = StateManager(state_file=self.state_file)
         state2.installations = state2.load()
-        state2.add('dir', 'ghostty', Path('/home/.config/ghostty'), backup_created=False)
+        state2.add('dir', 'ghostty', Path('/home/.config/ghostty'))
         state2.save()
 
         # Verify all records are preserved
@@ -681,6 +628,8 @@ class TestInstallBrewfile(unittest.TestCase):
         self.assertEqual(mock_run.call_count, 1)
         called_args = mock_run.call_args.args[0]
         self.assertIn('check', called_args)
+        # An outdated formula must not count as unsatisfied
+        self.assertIn('--no-upgrade', called_args)
 
     def test_dry_run_with_unsatisfied_brewfile_does_not_install(self):
         (self.dotfiles_dir / "Brewfile").write_text("brew 'mise'\n")
@@ -719,6 +668,28 @@ class TestInstallBrewfile(unittest.TestCase):
 
         self.assertIs(result, False)
 
+    def test_bundle_calls_never_upgrade(self):
+        (self.dotfiles_dir / "Brewfile").write_text("brew 'mise'\n")
+        check_result = subprocess.CompletedProcess(args=[], returncode=1, stdout='', stderr='')
+        install_result = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
+
+        with mock.patch(
+            'install.subprocess.run', side_effect=[check_result, install_result]
+        ) as mock_run, mock.patch(
+            'install.shutil.which', return_value='/usr/local/bin/brew'
+        ), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('DOTFILES_SKIP_BREW', None)
+            result = install.install_brewfile(
+                self.dotfiles_dir, _make_args(), self.logger
+            )
+
+        self.assertIs(result, True)
+        check_cmd, install_cmd = (c.args[0] for c in mock_run.call_args_list)
+        self.assertEqual(check_cmd[:3], ['brew', 'bundle', 'check'])
+        self.assertEqual(install_cmd[:3], ['brew', 'bundle', 'install'])
+        self.assertIn('--no-upgrade', check_cmd)
+        self.assertIn('--no-upgrade', install_cmd)
+
 
 class TestInstallMainFailures(unittest.TestCase):
     """Top-level install status includes failures outside symlink creation."""
@@ -740,6 +711,42 @@ class TestInstallMainFailures(unittest.TestCase):
                     install.main()
 
         self.assertEqual(raised.exception.code, 1)
+
+
+class TestInstallPrunesStaleState(unittest.TestCase):
+    """install.main saves state without records for sources it no longer has."""
+
+    def test_stale_record_dropped(self):
+        import json
+        with tempfile.TemporaryDirectory() as test_dir:
+            root = Path(test_dir)
+            state_file = root / '.dotfiles-state'
+            state_file.write_text(json.dumps({'version': '1.1', 'installed': [
+                {'type': 'dir', 'source': 'launchd',
+                 'destination': str(root / 'LaunchAgents'),
+                 'backup_created': False, 'backup_path': None},
+                {'type': 'file', 'source': 'gitconfig',
+                 'destination': str(root / '.gitconfig'),
+                 'backup_created': False, 'backup_path': None},
+            ]}))
+            with mock.patch.object(install, 'CONFIG_DIRS', {}), \
+                 mock.patch.object(install, 'CONFIG_FILES', {'gitconfig': root / '.gitconfig'}), \
+                 mock.patch.object(install, 'get_dotfiles_dir', return_value=root), \
+                 mock.patch.object(install, 'process_item'), \
+                 mock.patch.object(install, 'fix_ssh_permissions'), \
+                 mock.patch.object(install, 'generate_zellij_config', return_value=None), \
+                 mock.patch.object(install, 'install_brewfile', return_value=True), \
+                 mock.patch.object(sys, 'argv', ['install.py']), \
+                 mock.patch.dict(os.environ, {'DOTFILES_STATE_FILE': str(state_file)}), \
+                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    install.main()
+
+            saved = json.loads(state_file.read_text())
+
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(saved['version'], '1.1')
+        self.assertEqual([r['source'] for r in saved['installed']], ['gitconfig'])
 
 
 if __name__ == '__main__':

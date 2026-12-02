@@ -17,10 +17,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.common import (
-    Logger, StateManager,
+    STATE_FILE, Logger, StateManager,
     create_symlink, get_dotfiles_dir, is_managed_symlink,
     prompt_user, remove_symlink,
 )
+from contextlib import redirect_stdout
 
 
 class TestPromptUser(unittest.TestCase):
@@ -61,7 +62,7 @@ class TestStateManagerClear(unittest.TestCase):
 
     def test_clear_removes_existing_state_file(self):
         state = StateManager(state_file=self.state_file)
-        state.add('dir', 'fish', Path('/home/.config/fish'), backup_created=False)
+        state.add('dir', 'fish', Path('/home/.config/fish'))
         state.save()
         self.assertTrue(self.state_file.exists())
 
@@ -107,6 +108,67 @@ class TestStateManagerMalformedJson(unittest.TestCase):
         self.assertEqual(records, [])
 
 
+    def _load_quietly(self):
+        state = StateManager(state_file=self.state_file)
+        with redirect_stderr(io.StringIO()) as captured:
+            records = state.load()
+        return records, captured.getvalue()
+
+    def test_load_ignores_non_object_top_level(self):
+        for payload in ([], [{'source': 'fish'}], "text", 3):
+            self.state_file.write_text(json.dumps(payload))
+            records, err = self._load_quietly()
+            self.assertEqual(records, [], f"payload {payload!r}")
+            self.assertIn("unexpected shape", err)
+
+    def test_load_ignores_non_list_installed(self):
+        self.state_file.write_text(json.dumps({'version': '1.1', 'installed': {}}))
+        records, err = self._load_quietly()
+        self.assertEqual(records, [])
+        self.assertIn("unexpected shape", err)
+
+    def test_load_skips_malformed_records_and_keeps_good_ones(self):
+        good = {
+            'type': 'dir', 'source': 'fish', 'destination': '/tmp/x/fish',
+            'backup_created': False, 'backup_path': None, 'timestamp': 't',
+        }
+        bad = [
+            'not a dict',
+            {'source': 'nvim', 'backup_created': True},
+            {'destination': '/tmp/x/nvim'},
+            {'source': 1, 'destination': '/tmp/x/nvim'},
+        ]
+        self.state_file.write_text(json.dumps({'version': '1.0', 'installed': bad + [good]}))
+        records, err = self._load_quietly()
+        self.assertEqual(records, [good])
+        self.assertEqual(err.count("Skipping malformed state record"), len(bad))
+
+    def test_prune_after_skipping_malformed_records_does_not_raise(self):
+        self.state_file.write_text(json.dumps({'installed': [{'source': 'fish'}]}))
+        state = StateManager(state_file=self.state_file)
+        with redirect_stderr(io.StringIO()):
+            state.load()
+        self.assertEqual(state.prune({'fish'}, Path(self.test_dir)), [])
+
+
+class TestClaudeSkillsMatchRepo(unittest.TestCase):
+    """CLAUDE_SKILLS and claude/skills/ must list the same skills."""
+
+    def test_tuple_matches_skill_directories(self):
+        from lib.common import CLAUDE_SKILLS
+        skills_dir = Path(__file__).parent.parent / 'claude' / 'skills'
+        on_disk = {p.name for p in skills_dir.iterdir() if p.is_dir()}
+        self.assertEqual(len(CLAUDE_SKILLS), len(set(CLAUDE_SKILLS)), "duplicate entries")
+        self.assertEqual(set(CLAUDE_SKILLS) - on_disk, set(), "in tuple, no directory")
+        self.assertEqual(on_disk - set(CLAUDE_SKILLS), set(), "directory not in tuple")
+
+    def test_each_skill_has_skill_md(self):
+        from lib.common import CLAUDE_SKILLS
+        skills_dir = Path(__file__).parent.parent / 'claude' / 'skills'
+        for name in CLAUDE_SKILLS:
+            self.assertTrue((skills_dir / name / 'SKILL.md').is_file(), name)
+
+
 class TestStateManagerEnvOverride(unittest.TestCase):
     """StateManager respects DOTFILES_STATE_FILE env var for isolation."""
 
@@ -121,7 +183,7 @@ class TestStateManagerEnvOverride(unittest.TestCase):
         with mock.patch.dict('os.environ', {'DOTFILES_STATE_FILE': str(override)}):
             state = StateManager()
             self.assertEqual(state.state_file, override)
-            state.add('dir', 'fish', Path('/anywhere'), backup_created=False)
+            state.add('dir', 'fish', Path('/anywhere'))
             state.save()
 
         self.assertTrue(override.exists())
@@ -147,14 +209,111 @@ class TestStateManagerDedup(unittest.TestCase):
     def test_duplicate_destinations_are_merged_keeping_latest(self):
         state = StateManager(state_file=self.state_file)
         dest = Path('/home/.config/fish')
-        state.add('dir', 'fish', dest, backup_created=False)
-        state.add('dir', 'fish', dest, backup_created=True)
+        state.add('dir', 'fish', dest)
+        state.add('dir', 'fish', dest, backup_path=Path('/home/.config/fish.bak'))
         state.save()
 
         records = StateManager(state_file=self.state_file).load()
 
         self.assertEqual(len(records), 1)
         self.assertTrue(records[0]['backup_created'])
+
+
+class TestStateLoad(unittest.TestCase):
+    """load() keeps records as written; a backup is owned only by exact path."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+        self.state_file = self.root / ".dotfiles-state"
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_recorded_backup_path_is_kept(self):
+        recorded = str(self.root / 'fish.bak')
+        self.state_file.write_text(json.dumps({'version': '1.1', 'installed': [{
+            'type': 'dir', 'source': 'fish', 'destination': str(self.root / 'fish'),
+            'backup_created': True, 'backup_path': recorded,
+        }]}))
+        # A newer-looking backup on disk must not override the recorded one.
+        (self.root / 'fish.bak.3').mkdir()
+
+        state = StateManager(state_file=self.state_file)
+        records = state.load()
+
+        self.assertIs(records, state.installations)
+        self.assertEqual(records[0]['backup_path'], recorded)
+
+    def test_old_format_record_claims_no_backup(self):
+        # A 1.0 record knew a backup was taken but not its name. It still
+        # loads (uninstall can remove its symlink), but nothing guesses which
+        # .bak was ours.
+        (self.root / 'fish.bak').mkdir()
+        self.state_file.write_text(json.dumps({'version': '1.0', 'installed': [{
+            'type': 'dir', 'source': 'fish',
+            'destination': str(self.root / 'fish'), 'backup_created': True,
+        }]}))
+
+        records = StateManager(state_file=self.state_file).load()
+
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0].get('backup_path'))
+
+    def test_parse_failure_reported_through_logger(self):
+        self.state_file.write_text("{not json")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            records = StateManager(state_file=self.state_file).load(Logger(verbose=False))
+
+        self.assertEqual(records, [])
+        self.assertIn("Could not parse state file", out.getvalue())
+
+
+class TestStatePrune(unittest.TestCase):
+    """prune() forgets records for removed sources that uninstall can't act on."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.root = Path(self.test_dir)
+        self.dotfiles_dir = self.root / 'dotfiles'
+        self.dotfiles_dir.mkdir()
+        self.state = StateManager(state_file=self.root / '.dotfiles-state')
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def test_drops_unconfigured_source_without_symlink(self):
+        self.state.add('dir', 'fish', self.root / 'fish')
+        self.state.add('dir', 'launchd', self.root / 'LaunchAgents')
+
+        orphaned = self.state.prune({'fish'}, self.dotfiles_dir)
+
+        self.assertEqual([r['source'] for r in self.state.installations], ['fish'])
+        self.assertEqual(orphaned, [])
+
+    def test_keeps_unconfigured_source_whose_symlink_remains(self):
+        # The source dir is gone from the repo, but the link (now dangling)
+        # still points into it: uninstall needs the record to remove it and
+        # to restore the backup taken when it was installed.
+        dest = self.root / 'LaunchAgents'
+        dest.symlink_to(self.dotfiles_dir / 'launchd')
+        self.state.add(
+            'dir', 'launchd', dest,
+            backup_path=self.root / 'LaunchAgents.bak',
+        )
+
+        orphaned = self.state.prune({'fish'}, self.dotfiles_dir)
+
+        self.assertEqual(len(self.state.installations), 1)
+        self.assertEqual(orphaned[0]['source'], 'launchd')
+
+
+class TestStateFileLocation(unittest.TestCase):
+    """The default state file sits at the root of the dotfiles repo."""
+
+    def test_default_state_file_is_in_dotfiles_dir(self):
+        self.assertEqual(STATE_FILE, get_dotfiles_dir() / '.dotfiles-state')
 
 
 class TestGetDotfilesDir(unittest.TestCase):

@@ -25,6 +25,33 @@ CONFIG_DIRS: dict[str, Path] = {
     'ghostty': Path.home() / '.config' / 'ghostty',
 }
 
+# Claude Code skills vendored under claude/skills/. Each one is linked on its
+# own rather than linking ~/.claude/skills as a whole: that directory also
+# holds skills this repo does not own (account-synced ones under synced/,
+# standalone git clones), so it has to stay a real directory.
+CLAUDE_SKILLS: tuple[str, ...] = (
+    'ai-generated-code-review',
+    'anti-patterns-catalog',
+    'concurrency-patterns',
+    'detect-code-smells',
+    'error-handling-patterns',
+    'go-review-patterns',
+    'performance-anti-patterns',
+    'refactor',
+    'refactor-composing-methods',
+    'refactor-moving-features',
+    'refactor-organizing-data',
+    'refactor-simplifying-method-calls',
+    'refactoring-decision-matrix',
+    'review-accuracy-calibration',
+    'security-patterns-code-review',
+    'typescript-review-patterns',
+)
+CONFIG_DIRS.update({
+    f'claude/skills/{name}': Path.home() / '.claude' / 'skills' / name
+    for name in CLAUDE_SKILLS
+})
+
 # Configuration: File mappings
 CONFIG_FILES: dict[str, Path] = {
     'gitconfig': Path.home() / '.gitconfig',
@@ -32,10 +59,18 @@ CONFIG_FILES: dict[str, Path] = {
     'ssh/config': Path.home() / '.ssh' / 'config',
 }
 
+
+
+def get_dotfiles_dir() -> Path:
+    """Get absolute path to dotfiles directory"""
+    # Assumes this file is in lib/common.py, so dotfiles dir is parent.parent
+    return Path(__file__).parent.parent.resolve()
+
+
 # State file location. Override via DOTFILES_STATE_FILE for isolated test
 # runs (CI smoke test, local sandbox) so a scratch HOME doesn't share state
 # with the user's real installation.
-STATE_FILE = Path(__file__).parent.parent / '.dotfiles-state'
+STATE_FILE = get_dotfiles_dir() / '.dotfiles-state'
 
 
 class Logger:
@@ -53,10 +88,15 @@ class Logger:
         self.use_color_stdout = sys.stdout.isatty()
         self.use_color_stderr = sys.stderr.isatty()
 
-    def _c(self, code: str, stream: str = "stdout") -> str:
-        """Return color code only when writing to a TTY."""
-        use_color = self.use_color_stderr if stream == "stderr" else self.use_color_stdout
-        return code if use_color else ""
+    def _emit(
+        self, symbol: str, color: str, msg: str, indent: bool = False, to_stderr: bool = False
+    ) -> None:
+        """Print `symbol msg`, colouring the symbol only when the stream is a TTY."""
+        use_color = self.use_color_stderr if to_stderr else self.use_color_stdout
+        if use_color:
+            symbol = f"{color}{symbol}{self._RESET}"
+        prefix = "  " if indent else ""
+        print(f"{prefix}{symbol} {msg}", file=sys.stderr if to_stderr else sys.stdout)
 
     def header(self, msg: str) -> None:
         """Print section header without prefix"""
@@ -64,28 +104,24 @@ class Logger:
 
     def info(self, msg: str, indent: bool = False) -> None:
         """Print informational message in blue"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._BLUE)}ℹ{self._c(self._RESET)} {msg}")
+        self._emit("ℹ", self._BLUE, msg, indent)
 
     def success(self, msg: str, indent: bool = False) -> None:
         """Print success message in green"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._GREEN)}✓{self._c(self._RESET)} {msg}")
+        self._emit("✓", self._GREEN, msg, indent)
 
     def warning(self, msg: str, indent: bool = False) -> None:
         """Print warning message in yellow"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._YELLOW)}⚠{self._c(self._RESET)} {msg}")
+        self._emit("⚠", self._YELLOW, msg, indent)
 
     def error(self, msg: str, indent: bool = False) -> None:
-        """Print error message in red"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._RED, 'stderr')}✗{self._c(self._RESET, 'stderr')} {msg}", file=sys.stderr)
+        """Print error message in red, to stderr"""
+        self._emit("✗", self._RED, msg, indent, to_stderr=True)
 
     def debug(self, msg: str) -> None:
         """Print debug message in gray (only shown in verbose mode)"""
         if self.verbose:
-            print(f"{self._c(self._GRAY)}[DEBUG]{self._c(self._RESET)} {msg}")
+            self._emit("[DEBUG]", self._GRAY, msg)
 
 
 class StateManager:
@@ -108,15 +144,18 @@ class StateManager:
         item_type: str,
         source: str,
         dest: Path,
-        backup_created: bool,
         backup_path: Path | None = None,
     ) -> None:
-        """Add (or replace) an installation record, keyed by destination."""
+        """Add (or replace) an installation record, keyed by destination.
+
+        `backup_created` is still written for readers of the state file, but
+        it is derived from `backup_path`, the only thing uninstall acts on.
+        """
         record = {
             'type': item_type,
             'source': source,
             'destination': str(dest),
-            'backup_created': backup_created,
+            'backup_created': backup_path is not None,
             'backup_path': str(backup_path) if backup_path is not None else None,
             'timestamp': datetime.now().isoformat(),
         }
@@ -127,12 +166,9 @@ class StateManager:
                 # must not erase the backup the first install recorded. That
                 # file is still the user's pre-dotfiles content, and uninstall
                 # needs its exact path to put it back.
-                if backup_path is None and not backup_created:
-                    if existing.get('backup_path'):
-                        record['backup_path'] = existing['backup_path']
-                        record['backup_created'] = True
-                    elif existing.get('backup_created') is True:
-                        record['backup_created'] = True
+                if backup_path is None and existing.get('backup_path'):
+                    record['backup_path'] = existing['backup_path']
+                    record['backup_created'] = True
                 self.installations[i] = record
                 return
         self.installations.append(record)
@@ -149,29 +185,73 @@ class StateManager:
             json.dump(state, f, indent=2)
         os.replace(tmp, self.state_file)
 
-    def load(self) -> list[dict[str, Any]]:
-        """Load state from JSON file"""
+    def load(self, logger: Logger | None = None) -> list[dict[str, Any]]:
+        """Load state from the JSON file into self.installations and return it.
+
+        A record owns a backup only through its exact `backup_path`. One
+        without that key (the old 1.0 format) therefore owns none: it never
+        claims a similarly named `.bak` that may belong to the user.
+        """
+        self.installations = []
         if not self.state_file.exists():
-            return []
+            return self.installations
+
+        def warn(msg: str) -> None:
+            if logger:
+                logger.warning(msg)
+            else:
+                print(f"Warning: {msg}", file=sys.stderr)
 
         try:
             with open(self.state_file, 'r') as f:
                 state = json.load(f)
-                return state.get('installed', [])
-        except (json.JSONDecodeError, KeyError) as e:
-            print(f"Warning: Could not parse state file: {e}", file=sys.stderr)
-            return []
+        except json.JSONDecodeError as e:
+            warn(f"Could not parse state file: {e}")
+            return self.installations
+
+        records = state.get('installed', []) if isinstance(state, dict) else None
+        if not isinstance(records, list):
+            warn(f"State file has an unexpected shape, ignoring it: {self.state_file}")
+            return self.installations
+
+        for record in records:
+            if not self._is_valid_record(record):
+                warn(f"Skipping malformed state record: {record!r}")
+                continue
+            self.installations.append(record)
+        return self.installations
+
+    @staticmethod
+    def _is_valid_record(record: Any) -> bool:
+        """A record needs string source and destination; everything keys on them."""
+        return (
+            isinstance(record, dict)
+            and isinstance(record.get('source'), str)
+            and isinstance(record.get('destination'), str)
+        )
+
+    def prune(self, configured_sources: set[str], dotfiles_dir: Path) -> list[dict[str, Any]]:
+        """Drop records for sources that are no longer configured.
+
+        Only records that uninstall could no longer act on are dropped: if the
+        destination is still a symlink into this repo, the record is kept, so
+        uninstall can still remove that link and restore its backup. Returns
+        the records that were kept despite their source being gone.
+        """
+        kept, orphaned = [], []
+        for record in self.installations:
+            if record['source'] in configured_sources:
+                kept.append(record)
+            elif is_managed_symlink(Path(record['destination']), dotfiles_dir):
+                kept.append(record)
+                orphaned.append(record)
+        self.installations = kept
+        return orphaned
 
     def clear(self) -> None:
         """Remove state file"""
         if self.state_file.exists():
             self.state_file.unlink()
-
-
-def get_dotfiles_dir() -> Path:
-    """Get absolute path to dotfiles directory"""
-    # Assumes this file is in lib/common.py, so dotfiles dir is parent.parent
-    return Path(__file__).parent.parent.resolve()
 
 
 def backup_path(path: Path, dry_run: bool = False, logger: Logger | None = None) -> Path | None:
@@ -203,51 +283,6 @@ def backup_path(path: Path, dry_run: bool = False, logger: Logger | None = None)
         shutil.move(path, backup)
 
     return backup
-
-
-def discover_backup(path: Path) -> Path | None:
-    """
-    Find the backup that `restore_backup` would restore, or None.
-
-    Only for legacy 1.0 state records, which know that a backup was taken but
-    not what it was named, so the name has to be guessed back: the
-    highest-numbered `.bak.N` is the newest. Records written by this version
-    carry the exact path instead -- see `restore_backup_at`.
-    """
-    counter = 1
-    while Path(f"{path}.bak.{counter}").exists():
-        counter += 1
-
-    if counter > 1:
-        return Path(f"{path}.bak.{counter - 1}")
-    if Path(f"{path}.bak").exists():
-        return Path(f"{path}.bak")
-    return None
-
-
-def restore_backup(path: Path, dry_run: bool = False, logger: Logger | None = None) -> bool:
-    """
-    Rename path.bak back to path
-
-    Args:
-        path: Path to restore (will look for path.bak)
-        dry_run: If True, don't actually move files
-        logger: Optional logger for debug output
-
-    Returns:
-        True if backup was restored, False otherwise
-    """
-    backup = discover_backup(path)
-    if backup is None:
-        return False
-
-    if logger:
-        logger.debug(f"Restoring backup {backup} -> {path}")
-
-    if not dry_run:
-        shutil.move(backup, path)
-
-    return True
 
 
 def restore_backup_at(
@@ -340,6 +375,20 @@ def remove_symlink(dest: Path, dotfiles_dir: Path, dry_run: bool = False, logger
     return True
 
 
+def symlink_target(path: Path) -> Path:
+    """Absolute, normalised path that the symlink `path` points at.
+
+    Relative link text is taken relative to the link's own directory, and the
+    result is resolved, so absolute link text containing ``..`` segments (or
+    passing through other symlinks) is normalised too. Raises OSError if
+    `path` is not a symlink.
+    """
+    target = path.readlink()
+    if not target.is_absolute():
+        target = path.parent / target
+    return target.resolve()
+
+
 def is_managed_symlink(path: Path, dotfiles_dir: Path) -> bool:
     """
     Check if symlink points to our dotfiles
@@ -355,22 +404,17 @@ def is_managed_symlink(path: Path, dotfiles_dir: Path) -> bool:
         return False
 
     try:
-        target = path.readlink()
-        # Normalize both absolute and relative targets. Absolute symlink text
-        # can still contain ``..`` segments that escape the repository.
-        if not target.is_absolute():
-            target = path.parent / target
-        target = target.resolve()
+        # symlink_target normalises absolute and relative link text alike;
+        # absolute text can still contain ``..`` segments that escape the
+        # repository.
+        target = symlink_target(path)
         dotfiles_dir = dotfiles_dir.resolve()
-
-        # is_relative_to avoids the prefix-match pitfall of str.startswith,
-        # e.g. /home/me/dotfiles-old is NOT under /home/me/dotfiles.
-        try:
-            return target.is_relative_to(dotfiles_dir)
-        except ValueError:
-            return False
     except OSError:
         return False
+
+    # is_relative_to avoids the prefix-match pitfall of str.startswith,
+    # e.g. /home/me/dotfiles-old is NOT under /home/me/dotfiles.
+    return target.is_relative_to(dotfiles_dir)
 
 
 def prompt_user(question: str, force: bool = False) -> bool:
@@ -410,8 +454,11 @@ def build_arg_parser(
                         help='Preview changes without executing')
     parser.add_argument('--verbose', action='store_true',
                         help='Show detailed output')
+    # install.py never prompts, so --force only does something for
+    # uninstall.py. It stays on both so scripts can pass it either way.
     parser.add_argument('--force', action='store_true',
-                        help='Override without prompts')
+                        help='Skip confirmation prompts (uninstall only; '
+                             'install never prompts)')
     if include_skip_brew:
         parser.add_argument('--skip-brew', action='store_true',
                             help='Skip Brewfile install step (also: DOTFILES_SKIP_BREW=1)')

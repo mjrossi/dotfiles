@@ -21,11 +21,23 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from tests._helpers import DotfilesTestCase
 
 from lib.common import (
-    restore_backup, remove_symlink, is_managed_symlink,
+    remove_symlink, is_managed_symlink,
     Logger
 )
 import install
 import uninstall
+
+
+def _restore_recorded(dest, backup, dry_run=False, logger=None):
+    """Restore the way a record naming `backup` (or no backup, if None) does."""
+    return uninstall.restore_item_backup(
+        {
+            'destination': str(dest),
+            'backup_created': backup is not None,
+            'backup_path': str(backup) if backup is not None else None,
+        },
+        dry_run=dry_run, logger=logger or Logger(verbose=False),
+    )
 
 
 class TestUninstallWithBackups(DotfilesTestCase):
@@ -62,7 +74,9 @@ class TestUninstallWithBackups(DotfilesTestCase):
         remove_symlink(dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
 
         # Restore backup
-        result = restore_backup(dest, dry_run=False, logger=self.logger)
+        result = _restore_recorded(
+            dest, self.config_dir / "fish.bak", dry_run=False, logger=self.logger
+        )
 
         self.assertTrue(result)
         self.assertTrue(dest.exists())
@@ -95,7 +109,7 @@ class TestUninstallFreshMachine(DotfilesTestCase):
         self.assertFalse(dest.exists())
 
         # Try to restore backup (should fail gracefully)
-        backup_restored = restore_backup(dest, dry_run=False, logger=self.logger)
+        backup_restored = _restore_recorded(dest, None, dry_run=False, logger=self.logger)
 
         self.assertFalse(backup_restored)
         self.assertFalse(dest.exists())
@@ -115,7 +129,8 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
         zellij_dir = self.dotfiles_dir / "zellij"
         zellij_dir.mkdir()
         (zellij_dir / "config.shared.kdl").write_text("# shared")
-        (zellij_dir / "config.kdl").write_text("# machine-specific")
+        (zellij_dir / "config.kdl").write_text("# generated")
+        (zellij_dir / "config.local.kdl").write_text("# machine-specific")
 
         # Post-install state: destinations are symlinks to the dotfiles dirs
         (self.config_dir / "fish").symlink_to(fish_dir)
@@ -136,8 +151,7 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
             'fish', 'dir', fish_dest, self.dotfiles_dir
         )
         self.assertIsNotNone(found)
-        self.assertEqual(found['filename'], 'config.local.fish')
-        self.assertEqual(found['source'], self.dotfiles_dir / "fish" / "config.local.fish")
+        self.assertEqual(found, self.dotfiles_dir / "fish" / "config.local.fish")
 
         remove_symlink(fish_dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
 
@@ -148,23 +162,25 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
         self.assertTrue(preserved_file.exists())
         self.assertEqual(preserved_file.read_text(), "# machine-specific")
 
-    def test_preserve_zellij_config_kdl(self):
+    def test_preserve_zellij_config_local_kdl(self):
         zellij_dest = self.config_dir / "zellij"
 
         found = uninstall.find_preserved_file(
             'zellij', 'dir', zellij_dest, self.dotfiles_dir
         )
         self.assertIsNotNone(found)
-        self.assertEqual(found['filename'], 'config.kdl')
+        self.assertEqual(found.name, 'config.local.kdl')
 
         remove_symlink(zellij_dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
 
         ok = uninstall.preserve_file(found, zellij_dest, dry_run=False, logger=self.logger)
 
         self.assertTrue(ok)
-        preserved_file = zellij_dest / "config.kdl"
+        preserved_file = zellij_dest / "config.local.kdl"
         self.assertTrue(preserved_file.exists())
         self.assertEqual(preserved_file.read_text(), "# machine-specific")
+        # The generated config.kdl is not carried over; install.py rebuilds it.
+        self.assertFalse((zellij_dest / "config.kdl").exists())
 
     def test_preserve_with_backup_restoration(self):
         fish_dest = self.config_dir / "fish"
@@ -179,7 +195,7 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
         )
 
         remove_symlink(fish_dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
-        restore_backup(fish_dest, dry_run=False, logger=self.logger)
+        _restore_recorded(fish_dest, fish_backup, dry_run=False, logger=self.logger)
         uninstall.preserve_file(found, fish_dest, dry_run=False, logger=self.logger)
 
         self.assertTrue(fish_dest.exists())
@@ -229,6 +245,46 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
         # Returns True (counted as "would preserve") but nothing written
         self.assertTrue(ok)
         self.assertFalse(fish_dest.exists())
+
+
+class TestZellijGeneratedConfigFallback(TestMachineSpecificFilePreservation):
+    """remove_items keeps zellij's generated config.kdl only when no backup was restored."""
+
+    def _remove_zellij(self, backup_path=None, dry_run=False):
+        dest = self.config_dir / "zellij"
+        record = {
+            'type': 'dir', 'source': 'zellij', 'destination': str(dest),
+            'backup_created': backup_path is not None,
+            'backup_path': str(backup_path) if backup_path else None,
+        }
+        args = mock.Mock(dry_run=dry_run)
+        counters = uninstall.remove_items([record], self.dotfiles_dir, args, self.logger)
+        return dest, counters
+
+    def test_generated_config_kept_when_no_backup(self):
+        dest, counters = self._remove_zellij()
+        self.assertEqual((dest / "config.kdl").read_text(), "# generated")
+        self.assertEqual((dest / "config.local.kdl").read_text(), "# machine-specific")
+        self.assertEqual(counters['restored'], 0)
+        self.assertEqual(counters['preserved'], 2)
+
+    def test_restored_backup_config_not_overwritten(self):
+        backup = self.config_dir / "zellij.bak"
+        backup.mkdir()
+        (backup / "config.kdl").write_text("# user's own")
+        dest, counters = self._remove_zellij(backup_path=backup)
+        self.assertEqual(counters['restored'], 1)
+        self.assertEqual((dest / "config.kdl").read_text(), "# user's own")
+
+    def test_dry_run_writes_nothing(self):
+        dest, _ = self._remove_zellij(dry_run=True)
+        self.assertTrue(dest.is_symlink())
+
+    def test_fish_has_no_fallback_file(self):
+        fish_dest = self.config_dir / "fish"
+        self.assertIsNone(uninstall.find_preserved_file(
+            'fish', 'dir', fish_dest, self.dotfiles_dir, table=uninstall.FALLBACK_FILES
+        ))
 
 
 class TestDryRunMode(DotfilesTestCase):
@@ -286,7 +342,7 @@ class TestRemoveSymlinkRefusesExternal(unittest.TestCase):
 
 
 class TestRestoreBackupMissing(unittest.TestCase):
-    """restore_backup returns False cleanly when no backup exists."""
+    """A record with no backup restores nothing, cleanly."""
 
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
@@ -299,7 +355,7 @@ class TestRestoreBackupMissing(unittest.TestCase):
     def test_returns_false_when_no_backup(self):
         dest = self.config_dir / "fish"
 
-        result = restore_backup(dest, dry_run=False, logger=self.logger)
+        result = _restore_recorded(dest, None, dry_run=False, logger=self.logger)
 
         self.assertFalse(result)
         self.assertFalse(dest.exists())
@@ -307,7 +363,7 @@ class TestRestoreBackupMissing(unittest.TestCase):
     def test_dry_run_returns_false_when_no_backup(self):
         dest = self.config_dir / "fish"
 
-        result = restore_backup(dest, dry_run=True, logger=self.logger)
+        result = _restore_recorded(dest, None, dry_run=True, logger=self.logger)
 
         self.assertFalse(result)
 
@@ -473,24 +529,13 @@ class TestReinstallPreservesRecordedBackup(DotfilesTestCase):
 class TestOwnedBackup(DotfilesTestCase):
     """The preview, the leftover report, and the restore agree on one file."""
 
-    def test_legacy_record_discovers_highest_numbered_backup(self):
-        dest = self.config_dir / 'fish'
-        (self.config_dir / 'fish.bak').mkdir()
-        (self.config_dir / 'fish.bak.1').mkdir()
-
-        owned = uninstall.owned_backup(
-            {'dest': dest, 'backup_created': True}
-        )
-
-        self.assertEqual(owned, self.config_dir / 'fish.bak.1')
-
-    def test_recorded_path_wins_over_discovery(self):
+    def test_owns_exactly_the_recorded_path(self):
         dest = self.config_dir / 'fish'
         (self.config_dir / 'fish.bak').mkdir()
         (self.config_dir / 'fish.bak.1').mkdir()
 
         owned = uninstall.owned_backup({
-            'dest': dest,
+            'destination': str(dest),
             'backup_created': True,
             'backup_path': str(self.config_dir / 'fish.bak'),
         })
@@ -502,17 +547,19 @@ class TestOwnedBackup(DotfilesTestCase):
         (self.config_dir / 'fish.bak').mkdir()
 
         self.assertIsNone(
-            uninstall.owned_backup({'dest': dest, 'backup_created': False})
+            uninstall.owned_backup({'destination': str(dest), 'backup_created': False})
         )
+        # An old 1.0 record knew a backup was taken but not its name; with
+        # nothing recorded, the stray .bak is not claimed.
         self.assertIsNone(
-            uninstall.owned_backup({'dest': dest, 'backup_created': None})
+            uninstall.owned_backup({'destination': str(dest), 'backup_created': True})
         )
 
 
-class TestLegacyStateRestoration(DotfilesTestCase):
-    """Version 1.0 records still restore via filename discovery."""
+class TestOldFormatStateRecord(DotfilesTestCase):
+    """A 1.0 record (no backup_path) still uninstalls, but restores nothing."""
 
-    def test_legacy_backup_created_record_restores_newest_backup(self):
+    def test_removes_symlink_and_leaves_backups_alone(self):
         source = self.dotfiles_dir / 'fish'
         source.mkdir()
         dest = self.config_dir / 'fish'
@@ -538,7 +585,9 @@ class TestLegacyStateRestoration(DotfilesTestCase):
                 uninstall.main()
         self.assertEqual(raised.exception.code, 0)
 
-        self.assertEqual((dest / 'marker').read_text(), 'newest')
+        self.assertFalse(dest.exists() or dest.is_symlink())
+        self.assertEqual((newest / 'marker').read_text(), 'newest')
+        self.assertTrue((self.config_dir / 'fish.bak').exists())
 
 
 class TestMissingRecordedBackupWarns(DotfilesTestCase):
@@ -553,7 +602,7 @@ class TestMissingRecordedBackupWarns(DotfilesTestCase):
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             restored = uninstall.restore_item_backup(
                 {
-                    'dest': dest,
+                    'destination': str(dest),
                     'backup_created': True,
                     'backup_path': str(missing),
                 },
@@ -571,7 +620,7 @@ class TestMissingRecordedBackupWarns(DotfilesTestCase):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             restored = uninstall.restore_item_backup(
-                {'dest': dest, 'backup_created': False},
+                {'destination': str(dest), 'backup_created': False},
                 dry_run=False,
                 logger=logger,
             )
