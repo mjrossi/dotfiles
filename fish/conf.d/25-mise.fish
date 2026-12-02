@@ -18,7 +18,10 @@
 #                    unless inherited from an activated parent shell.
 #
 # Runs after 10-paths.fish, so mise's paths land ahead of ~/.local/bin and
-# Homebrew either way.
+# Homebrew either way. The shims line needs --move: a shell that inherits a
+# PATH (fish -c under fish -c, a shell spawned by Neovim) already has the
+# shims on it, 00-homebrew.fish has just moved Homebrew back to the front,
+# and without --move fish_add_path would leave the shims behind it.
 set -g MISE_FISH_AUTO_ACTIVATE 0
 
 if status is-interactive
@@ -33,5 +36,5 @@ else
     else if set -q XDG_DATA_HOME
         set mise_data $XDG_DATA_HOME/mise
     end
-    fish_add_path --global --path $mise_data/shims
+    fish_add_path --global --move --path $mise_data/shims
 end
