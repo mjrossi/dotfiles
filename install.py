@@ -232,6 +232,43 @@ def install_brewfile(
         return False
 
 
+def print_summary(
+    total: int,
+    counters: dict[str, int],
+    generated: list[str],
+    dry_run: bool,
+    logger: Logger,
+) -> None:
+    """Print the installation summary and, after real installs, next steps."""
+    print()
+    print("=" * 60)
+    logger.info("Installation Summary:")
+    print(f"  Total items:     {total}")
+    print(f"  Installed:       {counters['installed']}")
+    print(f"  Skipped:         {counters['skipped']}")
+    print(f"  Backed up:       {counters['backed_up']}")
+    print(f"  Generated:       {len(generated)}")
+    if generated:
+        for item in generated:
+            print(f"    - {item}")
+    if counters['errors'] > 0:
+        print(f"  Errors:          {counters['errors']}")
+    print("=" * 60)
+
+    if dry_run:
+        print()
+        logger.info("This was a DRY RUN - no changes were made")
+
+    if counters['installed'] > 0 and not dry_run:
+        print()
+        logger.success("Installation complete!")
+        print()
+        logger.info("Next steps:")
+        print("  - Restart your shell or run: exec $SHELL")
+        print("  - Open nvim to initialize plugins (first run)")
+        print("  - Auto-generated files (fish_variables) will be created automatically")
+
+
 def main() -> None:
     """Main installation logic"""
     parser = build_arg_parser(
@@ -317,34 +354,7 @@ Examples:
         logger.debug(f"Saving state to {state.state_file}")
         state.save()
 
-    # Print summary
-    print()
-    print("=" * 60)
-    logger.info("Installation Summary:")
-    print(f"  Total items:     {total}")
-    print(f"  Installed:       {counters['installed']}")
-    print(f"  Skipped:         {counters['skipped']}")
-    print(f"  Backed up:       {counters['backed_up']}")
-    print(f"  Generated:       {len(generated)}")
-    if generated:
-        for item in generated:
-            print(f"    - {item}")
-    if counters['errors'] > 0:
-        print(f"  Errors:          {counters['errors']}")
-    print("=" * 60)
-
-    if args.dry_run:
-        print()
-        logger.info("This was a DRY RUN - no changes were made")
-
-    if counters['installed'] > 0 and not args.dry_run:
-        print()
-        logger.success("Installation complete!")
-        print()
-        logger.info("Next steps:")
-        print("  - Restart your shell or run: exec $SHELL")
-        print("  - Open nvim to initialize plugins (first run)")
-        print("  - Auto-generated files (fish_variables) will be created automatically")
+    print_summary(total, counters, generated, args.dry_run, logger)
 
     if counters['errors'] > 0:
         print()
