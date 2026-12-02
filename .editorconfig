@@ -17,6 +17,3 @@ indent_size = 2
 [*.md]
 # Two trailing spaces are a hard line break in Markdown.
 trim_trailing_whitespace = false
-
-[{Makefile,justfile}]
-indent_size = 4

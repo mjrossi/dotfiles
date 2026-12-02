@@ -45,7 +45,8 @@ python3 -m unittest tests.test_install.TestFreshInstall -v
 python3 tests/test_install.py
 
 # justfile shortcuts: test, lint (fish parse check + stylua --check nvim),
-# install, dry-run, completions (regenerate CLI-snapshot fish completions)
+# install, dry-run, completions (regenerate CLI-snapshot fish completions),
+# claude-review-skill (clone/update code-review-skill into ~/.claude/skills)
 just --list
 ```
 
