@@ -151,8 +151,7 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
             'fish', 'dir', fish_dest, self.dotfiles_dir
         )
         self.assertIsNotNone(found)
-        self.assertEqual(found['filename'], 'config.local.fish')
-        self.assertEqual(found['source'], self.dotfiles_dir / "fish" / "config.local.fish")
+        self.assertEqual(found, self.dotfiles_dir / "fish" / "config.local.fish")
 
         remove_symlink(fish_dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
 
@@ -170,7 +169,7 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
             'zellij', 'dir', zellij_dest, self.dotfiles_dir
         )
         self.assertIsNotNone(found)
-        self.assertEqual(found['filename'], 'config.local.kdl')
+        self.assertEqual(found.name, 'config.local.kdl')
 
         remove_symlink(zellij_dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
 
