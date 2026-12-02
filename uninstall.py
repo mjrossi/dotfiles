@@ -30,19 +30,30 @@ PRESERVED_FILES = {
     'zellij': 'config.local.kdl',
 }
 
+# Source-name → generated file to carry over only when no backup was restored.
+# With nothing to restore, the destination would otherwise end up holding just
+# the preserved local file, and the tool falls back to its defaults. When a
+# backup was restored, that backup is the user's own config and wins.
+FALLBACK_FILES = {
+    'zellij': 'config.kdl',
+}
+
 
 def find_preserved_file(
-    source_name: str, item_type: str, dest: Path, dotfiles_dir: Path
+    source_name: str, item_type: str, dest: Path, dotfiles_dir: Path,
+    table: dict[str, str] = PRESERVED_FILES,
 ) -> dict[str, Any] | None:
-    """Locate the machine-specific file to preserve for a given source dir.
+    """Locate the repo file to carry over for a given source dir.
 
-    Returns a {'source': Path, 'filename': str} dict, or None if there is
-    nothing to preserve (unknown source, not a dir, or the file doesn't exist).
+    `table` maps source names to filenames: PRESERVED_FILES (always copied)
+    by default, or FALLBACK_FILES. Returns a {'source': Path, 'filename': str}
+    dict, or None if there is nothing to copy (unknown source, not a dir, or
+    the file doesn't exist).
     """
     if item_type != 'dir' or not dest.is_symlink():
         return None
 
-    filename = PRESERVED_FILES.get(source_name)
+    filename = table.get(source_name)
     if filename is None:
         return None
 
@@ -209,6 +220,9 @@ def remove_items(
             logger.debug(
                 f"Found machine-specific file: {source_name}/{file_to_preserve['filename']}"
             )
+        fallback_file = find_preserved_file(
+            source_name, item['type'], dest, dotfiles_dir, table=FALLBACK_FILES
+        )
 
         # Remove symlink
         if remove_symlink(dest, dotfiles_dir, dry_run=args.dry_run, logger=logger):
@@ -221,6 +235,12 @@ def remove_items(
                 counters['restored'] += 1
             else:
                 logger.debug(f"No backup found for {source_name}")
+                # Nothing of the user's to put back, so keep the working
+                # generated config rather than leave the tool on defaults.
+                if fallback_file and preserve_file(
+                    fallback_file, dest, args.dry_run, logger
+                ):
+                    counters['preserved'] += 1
 
             # Preserve machine-specific file if found
             if file_to_preserve and preserve_file(

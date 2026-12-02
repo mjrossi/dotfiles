@@ -242,6 +242,46 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
         self.assertFalse(fish_dest.exists())
 
 
+class TestZellijGeneratedConfigFallback(TestMachineSpecificFilePreservation):
+    """remove_items keeps zellij's generated config.kdl only when no backup was restored."""
+
+    def _remove_zellij(self, backup_path=None, dry_run=False):
+        dest = self.config_dir / "zellij"
+        record = {
+            'type': 'dir', 'source': 'zellij', 'destination': str(dest),
+            'backup_created': backup_path is not None,
+            'backup_path': str(backup_path) if backup_path else None,
+        }
+        args = mock.Mock(dry_run=dry_run)
+        counters = uninstall.remove_items([record], self.dotfiles_dir, args, self.logger)
+        return dest, counters
+
+    def test_generated_config_kept_when_no_backup(self):
+        dest, counters = self._remove_zellij()
+        self.assertEqual((dest / "config.kdl").read_text(), "# generated")
+        self.assertEqual((dest / "config.local.kdl").read_text(), "# machine-specific")
+        self.assertEqual(counters['restored'], 0)
+        self.assertEqual(counters['preserved'], 2)
+
+    def test_restored_backup_config_not_overwritten(self):
+        backup = self.config_dir / "zellij.bak"
+        backup.mkdir()
+        (backup / "config.kdl").write_text("# user's own")
+        dest, counters = self._remove_zellij(backup_path=backup)
+        self.assertEqual(counters['restored'], 1)
+        self.assertEqual((dest / "config.kdl").read_text(), "# user's own")
+
+    def test_dry_run_writes_nothing(self):
+        dest, _ = self._remove_zellij(dry_run=True)
+        self.assertTrue(dest.is_symlink())
+
+    def test_fish_has_no_fallback_file(self):
+        fish_dest = self.config_dir / "fish"
+        self.assertIsNone(uninstall.find_preserved_file(
+            'fish', 'dir', fish_dest, self.dotfiles_dir, table=uninstall.FALLBACK_FILES
+        ))
+
+
 class TestDryRunMode(DotfilesTestCase):
     """Test that dry-run mode doesn't modify filesystem."""
 
