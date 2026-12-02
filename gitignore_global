@@ -20,3 +20,7 @@ ehthumbs.db
 
 # Claude Code per-user overrides (the shared settings.json stays tracked)
 **/.claude/settings.local.json
+
+# Azure Developer CLI per-project environments (azd writes .azure/<env>/.env,
+# which holds subscription IDs and secrets)
+.azure/
