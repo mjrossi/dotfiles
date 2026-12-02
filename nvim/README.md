@@ -123,7 +123,6 @@ Nvim's own defaults are not remapped and still apply: `Y` (yank to end of line),
 | Key | Action |
 |-----|--------|
 | `gd` | Go to definition |
-| `gr` | Find references (`nowait`, so it does not wait out the built-in `gr*` maps) |
 | `gD` | Go to declaration |
 | `gi` | Go to implementation |
 | `gt` | Go to type definition |

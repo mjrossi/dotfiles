@@ -32,9 +32,9 @@ dry-run:
     ./install.py --dry-run --verbose
 
 # These completions are snapshots of each CLI's own output and go stale as
-# the CLIs change. Review the diff before committing:
+# the CLIs change. Review the diff before committing.
 #
-# Regenerate the copilot and docker fish completions from the CLIs
+# Regenerate the docker fish completions from the CLI
 completions:
     docker completion fish > fish/completions/docker.fish
 

@@ -5,6 +5,9 @@
 -- Nvim maps several LSP actions out of the box (K, grn, gra, grr, gri, grt,
 -- gO), and diagnostic jumps ([d, ]d), so those are deliberately not repeated
 -- here. What follows are the vim-classic aliases this config has always used.
+-- There is no gr alias for references: gr is a prefix of the built-in gr* maps,
+-- so a buffer-local gr either waits out timeoutlen or, with nowait, makes
+-- grn/gra/grr/gri/grt unreachable. Use the built-in grr.
 vim.api.nvim_create_autocmd("LspAttach", {
     group = vim.api.nvim_create_augroup("mjrossi_lsp_attach", { clear = true }),
     callback = function(args)
@@ -19,9 +22,6 @@ vim.api.nvim_create_autocmd("LspAttach", {
         end
 
         vim.keymap.set("n", "gd", vim.lsp.buf.definition, opts)
-        -- gr is a prefix of Nvim's built-in grn/gra/grr/gri/grt, so without
-        -- nowait it would sit through a full timeoutlen before firing.
-        vim.keymap.set("n", "gr", vim.lsp.buf.references, vim.tbl_extend("force", opts, { nowait = true }))
         vim.keymap.set("n", "gD", vim.lsp.buf.declaration, opts)
         vim.keymap.set("n", "gi", vim.lsp.buf.implementation, opts)
         vim.keymap.set("n", "gt", vim.lsp.buf.type_definition, opts)
