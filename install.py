@@ -101,22 +101,29 @@ def process_item(
         counters['errors'] += 1
 
 
+def _ensure_mode(path: Path, mode: int, label: str, dry_run: bool, logger: Logger) -> bool:
+    """chmod `path` to `mode` unless it already has it. Returns True if changed.
+
+    Follows symlinks, so a linked ~/.ssh/config is fixed at its target.
+    """
+    current = os.stat(path).st_mode & 0o777
+    if current == mode:
+        return False
+
+    logger.debug(f"Fixing {label} permissions: {current:03o} -> {mode:03o}")
+    if not dry_run:
+        os.chmod(path, mode)
+    logger.success(f"Set {label} permissions to {mode:03o}", indent=True)
+    return True
+
+
 def _chmod_600(path: Path, label: str, dry_run: bool, logger: Logger) -> bool:
     """chmod a single file to 600 unless it already is. Returns True if changed."""
     # is_file() follows symlinks and is True only when the link resolves,
     # so a broken symlink won't raise FileNotFoundError here.
     if not path.is_file():
         return False
-
-    perms = oct(os.stat(path).st_mode)[-3:]
-    if perms == '600':
-        return False
-
-    logger.debug(f"Fixing {label} permissions: {perms} -> 600")
-    if not dry_run:
-        os.chmod(path, 0o600)
-    logger.success(f"Set {label} permissions to 600", indent=True)
-    return True
+    return _ensure_mode(path, 0o600, label, dry_run, logger)
 
 
 def fix_ssh_permissions(ssh_dir: Path, dry_run: bool, logger: Logger) -> None:
@@ -127,13 +134,7 @@ def fix_ssh_permissions(ssh_dir: Path, dry_run: bool, logger: Logger) -> None:
     if not ssh_dir.exists():
         return
 
-    current_perms = oct(ssh_dir.stat().st_mode)[-3:]
-    if current_perms != '700':
-        logger.debug(f"Fixing ~/.ssh permissions: {current_perms} -> 700")
-        if not dry_run:
-            os.chmod(ssh_dir, 0o700)
-        logger.success("Set ~/.ssh directory permissions to 700", indent=True)
-
+    _ensure_mode(ssh_dir, 0o700, "~/.ssh directory", dry_run, logger)
     _chmod_600(ssh_dir / 'config', '~/.ssh/config', dry_run, logger)
 
     # Private keys: id_* without a .pub suffix. ssh refuses a key that is
