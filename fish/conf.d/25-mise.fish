@@ -26,5 +26,12 @@ if status is-interactive
         mise activate fish | source
     end
 else
-    fish_add_path --global --path $HOME/.local/share/mise/shims
+    # Same lookup order mise itself uses for its data directory.
+    set -l mise_data $HOME/.local/share/mise
+    if set -q MISE_DATA_DIR
+        set mise_data $MISE_DATA_DIR
+    else if set -q XDG_DATA_HOME
+        set mise_data $XDG_DATA_HOME/mise
+    end
+    fish_add_path --global --path $mise_data/shims
 end
