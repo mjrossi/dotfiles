@@ -42,13 +42,13 @@ FALLBACK_FILES = {
 def find_preserved_file(
     source_name: str, item_type: str, dest: Path, dotfiles_dir: Path,
     table: dict[str, str] = PRESERVED_FILES,
-) -> dict[str, Any] | None:
+) -> Path | None:
     """Locate the repo file to carry over for a given source dir.
 
     `table` maps source names to filenames: PRESERVED_FILES (always copied)
-    by default, or FALLBACK_FILES. Returns a {'source': Path, 'filename': str}
-    dict, or None if there is nothing to copy (unknown source, not a dir, or
-    the file doesn't exist).
+    by default, or FALLBACK_FILES. Returns the file's path in the repo, or
+    None if there is nothing to copy (unknown source, not a dir, or the file
+    doesn't exist).
     """
     if item_type != 'dir' or not dest.is_symlink():
         return None
@@ -58,14 +58,14 @@ def find_preserved_file(
         return None
 
     local_config = dotfiles_dir / source_name / filename
-    if not (local_config.exists() and local_config.is_file()):
+    if not local_config.is_file():
         return None
 
-    return {'source': local_config, 'filename': filename}
+    return local_config
 
 
 def preserve_file(
-    file_to_preserve: dict[str, Any], dest: Path, dry_run: bool, logger: Logger
+    file_to_preserve: Path, dest: Path, dry_run: bool, logger: Logger
 ) -> bool:
     """Copy a preserved machine-specific file into the restored destination.
 
@@ -73,19 +73,19 @@ def preserve_file(
     when the copy failed. Caller decides what to do with that (counter, etc.).
     """
     if dry_run:
-        logger.info(f"Would preserve {file_to_preserve['filename']}", indent=True)
+        logger.info(f"Would preserve {file_to_preserve.name}", indent=True)
         return True
 
-    target = dest / file_to_preserve['filename']
+    target = dest / file_to_preserve.name
     try:
         # Ensure parent directory exists (in case no backup was restored)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(file_to_preserve['source'], target)
-        logger.info(f"Preserved {file_to_preserve['filename']}", indent=True)
+        shutil.copy2(file_to_preserve, target)
+        logger.info(f"Preserved {file_to_preserve.name}", indent=True)
         return True
     except Exception as e:
         logger.warning(
-            f"Could not preserve {file_to_preserve['filename']}: {e}", indent=True
+            f"Could not preserve {file_to_preserve.name}: {e}", indent=True
         )
         return False
 
@@ -210,7 +210,7 @@ def remove_items(
         )
         if file_to_preserve:
             logger.debug(
-                f"Found machine-specific file: {source_name}/{file_to_preserve['filename']}"
+                f"Found machine-specific file: {source_name}/{file_to_preserve.name}"
             )
         fallback_file = find_preserved_file(
             source_name, item['type'], dest, dotfiles_dir, table=FALLBACK_FILES

@@ -249,14 +249,15 @@ class TestStatePreservation(unittest.TestCase):
         """Test that existing state records are preserved when new items are added."""
         # Create initial state with some items
         state = StateManager(state_file=self.state_file)
-        state.add('dir', 'fish', Path('/home/.config/fish'), backup_created=True)
-        state.add('dir', 'nvim', Path('/home/.config/nvim'), backup_created=False)
+        state.add('dir', 'fish', Path('/home/.config/fish'),
+                  backup_path=Path('/home/.config/fish.bak'))
+        state.add('dir', 'nvim', Path('/home/.config/nvim'))
         state.save()
 
         # Simulate re-install: load existing state, add new item
         state2 = StateManager(state_file=self.state_file)
         state2.installations = state2.load()
-        state2.add('dir', 'ghostty', Path('/home/.config/ghostty'), backup_created=False)
+        state2.add('dir', 'ghostty', Path('/home/.config/ghostty'))
         state2.save()
 
         # Verify all records are preserved

@@ -88,10 +88,15 @@ class Logger:
         self.use_color_stdout = sys.stdout.isatty()
         self.use_color_stderr = sys.stderr.isatty()
 
-    def _c(self, code: str, stream: str = "stdout") -> str:
-        """Return color code only when writing to a TTY."""
-        use_color = self.use_color_stderr if stream == "stderr" else self.use_color_stdout
-        return code if use_color else ""
+    def _emit(
+        self, symbol: str, color: str, msg: str, indent: bool = False, to_stderr: bool = False
+    ) -> None:
+        """Print `symbol msg`, colouring the symbol only when the stream is a TTY."""
+        use_color = self.use_color_stderr if to_stderr else self.use_color_stdout
+        if use_color:
+            symbol = f"{color}{symbol}{self._RESET}"
+        prefix = "  " if indent else ""
+        print(f"{prefix}{symbol} {msg}", file=sys.stderr if to_stderr else sys.stdout)
 
     def header(self, msg: str) -> None:
         """Print section header without prefix"""
@@ -99,28 +104,24 @@ class Logger:
 
     def info(self, msg: str, indent: bool = False) -> None:
         """Print informational message in blue"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._BLUE)}ℹ{self._c(self._RESET)} {msg}")
+        self._emit("ℹ", self._BLUE, msg, indent)
 
     def success(self, msg: str, indent: bool = False) -> None:
         """Print success message in green"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._GREEN)}✓{self._c(self._RESET)} {msg}")
+        self._emit("✓", self._GREEN, msg, indent)
 
     def warning(self, msg: str, indent: bool = False) -> None:
         """Print warning message in yellow"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._YELLOW)}⚠{self._c(self._RESET)} {msg}")
+        self._emit("⚠", self._YELLOW, msg, indent)
 
     def error(self, msg: str, indent: bool = False) -> None:
-        """Print error message in red"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._RED, 'stderr')}✗{self._c(self._RESET, 'stderr')} {msg}", file=sys.stderr)
+        """Print error message in red, to stderr"""
+        self._emit("✗", self._RED, msg, indent, to_stderr=True)
 
     def debug(self, msg: str) -> None:
         """Print debug message in gray (only shown in verbose mode)"""
         if self.verbose:
-            print(f"{self._c(self._GRAY)}[DEBUG]{self._c(self._RESET)} {msg}")
+            self._emit("[DEBUG]", self._GRAY, msg)
 
 
 class StateManager:
@@ -143,15 +144,18 @@ class StateManager:
         item_type: str,
         source: str,
         dest: Path,
-        backup_created: bool,
         backup_path: Path | None = None,
     ) -> None:
-        """Add (or replace) an installation record, keyed by destination."""
+        """Add (or replace) an installation record, keyed by destination.
+
+        `backup_created` is still written for readers of the state file, but
+        it is derived from `backup_path`, the only thing uninstall acts on.
+        """
         record = {
             'type': item_type,
             'source': source,
             'destination': str(dest),
-            'backup_created': backup_created,
+            'backup_created': backup_path is not None,
             'backup_path': str(backup_path) if backup_path is not None else None,
             'timestamp': datetime.now().isoformat(),
         }
@@ -162,7 +166,7 @@ class StateManager:
                 # must not erase the backup the first install recorded. That
                 # file is still the user's pre-dotfiles content, and uninstall
                 # needs its exact path to put it back.
-                if backup_path is None and not backup_created and existing.get('backup_path'):
+                if backup_path is None and existing.get('backup_path'):
                     record['backup_path'] = existing['backup_path']
                     record['backup_created'] = True
                 self.installations[i] = record
@@ -405,15 +409,12 @@ def is_managed_symlink(path: Path, dotfiles_dir: Path) -> bool:
         # repository.
         target = symlink_target(path)
         dotfiles_dir = dotfiles_dir.resolve()
-
-        # is_relative_to avoids the prefix-match pitfall of str.startswith,
-        # e.g. /home/me/dotfiles-old is NOT under /home/me/dotfiles.
-        try:
-            return target.is_relative_to(dotfiles_dir)
-        except ValueError:
-            return False
     except OSError:
         return False
+
+    # is_relative_to avoids the prefix-match pitfall of str.startswith,
+    # e.g. /home/me/dotfiles-old is NOT under /home/me/dotfiles.
+    return target.is_relative_to(dotfiles_dir)
 
 
 def prompt_user(question: str, force: bool = False) -> bool:

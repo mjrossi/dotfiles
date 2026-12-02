@@ -96,15 +96,25 @@ def process_item(
         logger.success("Created symlink", indent=True)
         counters['installed'] += 1
         if not args.dry_run:
-            state.add(
-                kind,
-                source_name,
-                dest,
-                backup_created=backup is not None,
-                backup_path=backup,
-            )
+            state.add(kind, source_name, dest, backup_path=backup)
     else:
         counters['errors'] += 1
+
+
+def _ensure_mode(path: Path, mode: int, label: str, dry_run: bool, logger: Logger) -> bool:
+    """chmod `path` to `mode` unless it already has it. Returns True if changed.
+
+    Follows symlinks, so a linked ~/.ssh/config is fixed at its target.
+    """
+    current = os.stat(path).st_mode & 0o777
+    if current == mode:
+        return False
+
+    logger.debug(f"Fixing {label} permissions: {current:03o} -> {mode:03o}")
+    if not dry_run:
+        os.chmod(path, mode)
+    logger.success(f"Set {label} permissions to {mode:03o}", indent=True)
+    return True
 
 
 def _chmod_600(path: Path, label: str, dry_run: bool, logger: Logger) -> bool:
@@ -113,16 +123,7 @@ def _chmod_600(path: Path, label: str, dry_run: bool, logger: Logger) -> bool:
     # so a broken symlink won't raise FileNotFoundError here.
     if not path.is_file():
         return False
-
-    perms = oct(os.stat(path).st_mode)[-3:]
-    if perms == '600':
-        return False
-
-    logger.debug(f"Fixing {label} permissions: {perms} -> 600")
-    if not dry_run:
-        os.chmod(path, 0o600)
-    logger.success(f"Set {label} permissions to 600", indent=True)
-    return True
+    return _ensure_mode(path, 0o600, label, dry_run, logger)
 
 
 def fix_ssh_permissions(ssh_dir: Path, dry_run: bool, logger: Logger) -> None:
@@ -133,13 +134,7 @@ def fix_ssh_permissions(ssh_dir: Path, dry_run: bool, logger: Logger) -> None:
     if not ssh_dir.exists():
         return
 
-    current_perms = oct(ssh_dir.stat().st_mode)[-3:]
-    if current_perms != '700':
-        logger.debug(f"Fixing ~/.ssh permissions: {current_perms} -> 700")
-        if not dry_run:
-            os.chmod(ssh_dir, 0o700)
-        logger.success("Set ~/.ssh directory permissions to 700", indent=True)
-
+    _ensure_mode(ssh_dir, 0o700, "~/.ssh directory", dry_run, logger)
     _chmod_600(ssh_dir / 'config', '~/.ssh/config', dry_run, logger)
 
     # Private keys: id_* without a .pub suffix. ssh refuses a key that is
@@ -237,6 +232,43 @@ def install_brewfile(
         return False
 
 
+def print_summary(
+    total: int,
+    counters: dict[str, int],
+    generated: list[str],
+    dry_run: bool,
+    logger: Logger,
+) -> None:
+    """Print the installation summary and, after real installs, next steps."""
+    print()
+    print("=" * 60)
+    logger.info("Installation Summary:")
+    print(f"  Total items:     {total}")
+    print(f"  Installed:       {counters['installed']}")
+    print(f"  Skipped:         {counters['skipped']}")
+    print(f"  Backed up:       {counters['backed_up']}")
+    print(f"  Generated:       {len(generated)}")
+    if generated:
+        for item in generated:
+            print(f"    - {item}")
+    if counters['errors'] > 0:
+        print(f"  Errors:          {counters['errors']}")
+    print("=" * 60)
+
+    if dry_run:
+        print()
+        logger.info("This was a DRY RUN - no changes were made")
+
+    if counters['installed'] > 0 and not dry_run:
+        print()
+        logger.success("Installation complete!")
+        print()
+        logger.info("Next steps:")
+        print("  - Restart your shell or run: exec $SHELL")
+        print("  - Open nvim to initialize plugins (first run)")
+        print("  - Auto-generated files (fish_variables) will be created automatically")
+
+
 def main() -> None:
     """Main installation logic"""
     parser = build_arg_parser(
@@ -322,34 +354,7 @@ Examples:
         logger.debug(f"Saving state to {state.state_file}")
         state.save()
 
-    # Print summary
-    print()
-    print("=" * 60)
-    logger.info("Installation Summary:")
-    print(f"  Total items:     {total}")
-    print(f"  Installed:       {counters['installed']}")
-    print(f"  Skipped:         {counters['skipped']}")
-    print(f"  Backed up:       {counters['backed_up']}")
-    print(f"  Generated:       {len(generated)}")
-    if generated:
-        for item in generated:
-            print(f"    - {item}")
-    if counters['errors'] > 0:
-        print(f"  Errors:          {counters['errors']}")
-    print("=" * 60)
-
-    if args.dry_run:
-        print()
-        logger.info("This was a DRY RUN - no changes were made")
-
-    if counters['installed'] > 0 and not args.dry_run:
-        print()
-        logger.success("Installation complete!")
-        print()
-        logger.info("Next steps:")
-        print("  - Restart your shell or run: exec $SHELL")
-        print("  - Open nvim to initialize plugins (first run)")
-        print("  - Auto-generated files (fish_variables) will be created automatically")
+    print_summary(total, counters, generated, args.dry_run, logger)
 
     if counters['errors'] > 0:
         print()
