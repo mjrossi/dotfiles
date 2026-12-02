@@ -28,10 +28,14 @@ import install
 import uninstall
 
 
-def _restore_legacy(dest, dry_run=False, logger=None):
-    """Restore the way a 1.0 record (backup taken, name unrecorded) does."""
+def _restore_recorded(dest, backup, dry_run=False, logger=None):
+    """Restore the way a record naming `backup` (or no backup, if None) does."""
     return uninstall.restore_item_backup(
-        {'destination': str(dest), 'backup_created': True},
+        {
+            'destination': str(dest),
+            'backup_created': backup is not None,
+            'backup_path': str(backup) if backup is not None else None,
+        },
         dry_run=dry_run, logger=logger or Logger(verbose=False),
     )
 
@@ -70,7 +74,9 @@ class TestUninstallWithBackups(DotfilesTestCase):
         remove_symlink(dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
 
         # Restore backup
-        result = _restore_legacy(dest, dry_run=False, logger=self.logger)
+        result = _restore_recorded(
+            dest, self.config_dir / "fish.bak", dry_run=False, logger=self.logger
+        )
 
         self.assertTrue(result)
         self.assertTrue(dest.exists())
@@ -103,7 +109,7 @@ class TestUninstallFreshMachine(DotfilesTestCase):
         self.assertFalse(dest.exists())
 
         # Try to restore backup (should fail gracefully)
-        backup_restored = _restore_legacy(dest, dry_run=False, logger=self.logger)
+        backup_restored = _restore_recorded(dest, None, dry_run=False, logger=self.logger)
 
         self.assertFalse(backup_restored)
         self.assertFalse(dest.exists())
@@ -190,7 +196,7 @@ class TestMachineSpecificFilePreservation(DotfilesTestCase):
         )
 
         remove_symlink(fish_dest, self.dotfiles_dir, dry_run=False, logger=self.logger)
-        _restore_legacy(fish_dest, dry_run=False, logger=self.logger)
+        _restore_recorded(fish_dest, fish_backup, dry_run=False, logger=self.logger)
         uninstall.preserve_file(found, fish_dest, dry_run=False, logger=self.logger)
 
         self.assertTrue(fish_dest.exists())
@@ -337,7 +343,7 @@ class TestRemoveSymlinkRefusesExternal(unittest.TestCase):
 
 
 class TestRestoreBackupMissing(unittest.TestCase):
-    """A legacy record restores nothing, cleanly, when no backup exists."""
+    """A record with no backup restores nothing, cleanly."""
 
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
@@ -350,7 +356,7 @@ class TestRestoreBackupMissing(unittest.TestCase):
     def test_returns_false_when_no_backup(self):
         dest = self.config_dir / "fish"
 
-        result = _restore_legacy(dest, dry_run=False, logger=self.logger)
+        result = _restore_recorded(dest, None, dry_run=False, logger=self.logger)
 
         self.assertFalse(result)
         self.assertFalse(dest.exists())
@@ -358,7 +364,7 @@ class TestRestoreBackupMissing(unittest.TestCase):
     def test_dry_run_returns_false_when_no_backup(self):
         dest = self.config_dir / "fish"
 
-        result = _restore_legacy(dest, dry_run=True, logger=self.logger)
+        result = _restore_recorded(dest, None, dry_run=True, logger=self.logger)
 
         self.assertFalse(result)
 
@@ -524,18 +530,7 @@ class TestReinstallPreservesRecordedBackup(DotfilesTestCase):
 class TestOwnedBackup(DotfilesTestCase):
     """The preview, the leftover report, and the restore agree on one file."""
 
-    def test_legacy_record_discovers_highest_numbered_backup(self):
-        dest = self.config_dir / 'fish'
-        (self.config_dir / 'fish.bak').mkdir()
-        (self.config_dir / 'fish.bak.1').mkdir()
-
-        owned = uninstall.owned_backup(
-            {'destination': str(dest), 'backup_created': True}
-        )
-
-        self.assertEqual(owned, self.config_dir / 'fish.bak.1')
-
-    def test_recorded_path_wins_over_discovery(self):
+    def test_owns_exactly_the_recorded_path(self):
         dest = self.config_dir / 'fish'
         (self.config_dir / 'fish.bak').mkdir()
         (self.config_dir / 'fish.bak.1').mkdir()
@@ -555,15 +550,17 @@ class TestOwnedBackup(DotfilesTestCase):
         self.assertIsNone(
             uninstall.owned_backup({'destination': str(dest), 'backup_created': False})
         )
+        # An old 1.0 record knew a backup was taken but not its name; with
+        # nothing recorded, the stray .bak is not claimed.
         self.assertIsNone(
-            uninstall.owned_backup({'destination': str(dest), 'backup_created': None})
+            uninstall.owned_backup({'destination': str(dest), 'backup_created': True})
         )
 
 
-class TestLegacyStateRestoration(DotfilesTestCase):
-    """Version 1.0 records still restore via filename discovery."""
+class TestOldFormatStateRecord(DotfilesTestCase):
+    """A 1.0 record (no backup_path) still uninstalls, but restores nothing."""
 
-    def test_legacy_backup_created_record_restores_newest_backup(self):
+    def test_removes_symlink_and_leaves_backups_alone(self):
         source = self.dotfiles_dir / 'fish'
         source.mkdir()
         dest = self.config_dir / 'fish'
@@ -589,7 +586,9 @@ class TestLegacyStateRestoration(DotfilesTestCase):
                 uninstall.main()
         self.assertEqual(raised.exception.code, 0)
 
-        self.assertEqual((dest / 'marker').read_text(), 'newest')
+        self.assertFalse(dest.exists() or dest.is_symlink())
+        self.assertEqual((newest / 'marker').read_text(), 'newest')
+        self.assertTrue((self.config_dir / 'fish.bak').exists())
 
 
 class TestMissingRecordedBackupWarns(DotfilesTestCase):

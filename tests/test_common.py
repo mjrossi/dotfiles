@@ -132,7 +132,6 @@ class TestStateManagerMalformedJson(unittest.TestCase):
             'type': 'dir', 'source': 'fish', 'destination': '/tmp/x/fish',
             'backup_created': False, 'backup_path': None, 'timestamp': 't',
         }
-        # A 1.0-shaped record missing destination used to KeyError in migration.
         bad = [
             'not a dict',
             {'source': 'nvim', 'backup_created': True},
@@ -220,8 +219,8 @@ class TestStateManagerDedup(unittest.TestCase):
         self.assertTrue(records[0]['backup_created'])
 
 
-class TestStateMigration(unittest.TestCase):
-    """load() upgrades 1.0 records to 1.1 by recording the discovered backup."""
+class TestStateLoad(unittest.TestCase):
+    """load() keeps records as written; a backup is owned only by exact path."""
 
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
@@ -231,41 +230,7 @@ class TestStateMigration(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.test_dir)
 
-    def _write_v10(self, records):
-        self.state_file.write_text(json.dumps({'version': '1.0', 'installed': records}))
-
-    def test_backup_created_record_gets_newest_backup_path(self):
-        dest = self.root / 'fish'
-        (self.root / 'fish.bak').mkdir()
-        (self.root / 'fish.bak.1').mkdir()
-        self._write_v10([{
-            'type': 'dir', 'source': 'fish',
-            'destination': str(dest), 'backup_created': True,
-        }])
-
-        state = StateManager(state_file=self.state_file)
-        records = state.load()
-
-        self.assertIs(records, state.installations)
-        self.assertEqual(records[0]['backup_path'], str(self.root / 'fish.bak.1'))
-        self.assertTrue(records[0]['backup_created'])
-
-    def test_records_without_a_findable_backup_get_none(self):
-        self._write_v10([
-            {'type': 'dir', 'source': 'fish',
-             'destination': str(self.root / 'fish'), 'backup_created': True},
-            {'type': 'dir', 'source': 'mise',
-             'destination': str(self.root / 'mise'), 'backup_created': False},
-        ])
-        # A stray .bak next to a record that took no backup is not claimed.
-        (self.root / 'mise.bak').mkdir()
-
-        records = StateManager(state_file=self.state_file).load()
-
-        self.assertIsNone(records[0]['backup_path'])
-        self.assertIsNone(records[1]['backup_path'])
-
-    def test_v11_records_are_left_alone(self):
+    def test_recorded_backup_path_is_kept(self):
         recorded = str(self.root / 'fish.bak')
         self.state_file.write_text(json.dumps({'version': '1.1', 'installed': [{
             'type': 'dir', 'source': 'fish', 'destination': str(self.root / 'fish'),
@@ -274,25 +239,26 @@ class TestStateMigration(unittest.TestCase):
         # A newer-looking backup on disk must not override the recorded one.
         (self.root / 'fish.bak.3').mkdir()
 
-        records = StateManager(state_file=self.state_file).load()
+        state = StateManager(state_file=self.state_file)
+        records = state.load()
 
+        self.assertIs(records, state.installations)
         self.assertEqual(records[0]['backup_path'], recorded)
 
-    def test_saved_file_holds_only_v11_records(self):
-        dest = self.root / 'gitconfig'
-        (self.root / 'gitconfig.bak').write_text('old')
-        self._write_v10([{
-            'type': 'file', 'source': 'gitconfig',
-            'destination': str(dest), 'backup_created': True,
-        }])
+    def test_old_format_record_claims_no_backup(self):
+        # A 1.0 record knew a backup was taken but not its name. It still
+        # loads (uninstall can remove its symlink), but nothing guesses which
+        # .bak was ours.
+        (self.root / 'fish.bak').mkdir()
+        self.state_file.write_text(json.dumps({'version': '1.0', 'installed': [{
+            'type': 'dir', 'source': 'fish',
+            'destination': str(self.root / 'fish'), 'backup_created': True,
+        }]}))
 
-        state = StateManager(state_file=self.state_file)
-        state.load()
-        state.save()
+        records = StateManager(state_file=self.state_file).load()
 
-        saved = json.loads(self.state_file.read_text())
-        self.assertEqual(saved['version'], '1.1')
-        self.assertEqual(saved['installed'][0]['backup_path'], str(self.root / 'gitconfig.bak'))
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0].get('backup_path'))
 
     def test_parse_failure_reported_through_logger(self):
         self.state_file.write_text("{not json")

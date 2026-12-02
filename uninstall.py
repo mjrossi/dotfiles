@@ -14,7 +14,7 @@ from typing import Any
 # Import from lib.common
 from lib.common import (
     CONFIG_DIRS, CONFIG_FILES, Logger, StateManager,
-    build_arg_parser, get_dotfiles_dir, discover_backup,
+    build_arg_parser, get_dotfiles_dir,
     restore_backup_at, remove_symlink,
     is_managed_symlink, prompt_user, run_main,
 )
@@ -93,21 +93,15 @@ def preserve_file(
 def owned_backup(item: dict[str, Any]) -> Path | None:
     """Path of the backup this installation record owns, or None.
 
-    StateManager.load() upgrades 1.0 records by recording the discovered
-    backup path, so a record normally names its exact file. The discovery
-    fallback remains for a 1.0 record whose backup could not be found at load
-    time. A missing state file, or a record that says no backup was created,
-    never claims a similarly named file that may belong to the user.
+    Only the exact recorded path counts. A record without one -- no backup
+    taken, no state file, or an old 1.0 record -- never claims a similarly
+    named file that may belong to the user.
 
     Used for the removal preview and the leftover report as well as the
     restore itself, so all three agree on which file is ours.
     """
     recorded_path = item.get('backup_path')
-    if recorded_path:
-        return Path(recorded_path)
-    if item.get('backup_created') is True:
-        return discover_backup(Path(item['destination']))
-    return None
+    return Path(recorded_path) if recorded_path else None
 
 
 def restore_item_backup(item: dict[str, Any], dry_run: bool, logger: Logger) -> bool:
@@ -132,8 +126,7 @@ def load_records(state_mgr: StateManager, logger: Logger) -> list[dict[str, Any]
     """Installation records to consider: the state file's, or every configured item.
 
     Without a state file the configured destinations stand in, shaped like
-    state records but with backup_created None: unknown, so no backup is
-    guessed at.
+    state records but with no backup_path, so no backup is guessed at.
     """
     logger.debug("Loading installation state...")
     installations = state_mgr.load(logger)
@@ -150,7 +143,6 @@ def load_records(state_mgr: StateManager, logger: Logger) -> list[dict[str, Any]
                 'type': item_type,
                 'source': source_name,
                 'destination': str(dest),
-                'backup_created': None,  # Unknown; do not guess which backup belongs to us
                 'backup_path': None,
             })
     return records

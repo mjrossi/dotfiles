@@ -30,7 +30,7 @@ python3 -m unittest tests.test_install.TestFreshInstall -v
 - **TestStateManagerMalformedJson** — graceful empty-state fallback for corrupt or missing-key JSON
 - **TestStateManagerEnvOverride** — `DOTFILES_STATE_FILE` env var honored; explicit constructor arg wins over env
 - **TestStateManagerDedup** — duplicate destinations merge to the latest entry on save
-- **TestStateMigration** — `load()` upgrades 1.0 records by recording the newest discovered backup (or `None`), leaves 1.1 records alone, saves only 1.1 records, and reports parse failures through the `Logger`
+- **TestStateLoad** — recorded backup paths are kept even when a newer-looking `.bak` exists; an old 1.0 record (no `backup_path`) loads but claims no backup; parse failures are reported through the `Logger`
 - **TestStatePrune** — records for unconfigured sources are dropped unless their destination still links into the repo
 - **TestStateFileLocation** — the default state file lives at the dotfiles repo root
 - **TestGetDotfilesDir** — returns absolute path to repo root
@@ -42,7 +42,6 @@ python3 -m unittest tests.test_install.TestFreshInstall -v
 
 - **TestFreshInstall** — symlink creation when no config exists; no backup on fresh install; managed-symlink recognition
 - **TestInstallWithExistingConfigs** — backup created for existing directories; numbered backups when `.bak` already exists
-- **TestRestoreBackupNumbered** — legacy backup discovery picks the highest-numbered backup; falls back to `.bak` when no numbered backups exist
 - **TestZellijSpecialHandling** — `config.kdl` is generated from `config.shared.kdl`, regenerated on every run, and appends `config.local.kdl` when present; missing shared file or missing dir is a no-op; dry-run does not write
 - **TestIdempotency** — already-installed symlinks are detected and skipped
 - **TestStatePreservation** — existing state file is loaded before save; empty state works
@@ -59,7 +58,7 @@ python3 -m unittest tests.test_install.TestFreshInstall -v
 - **TestMachineSpecificFilePreservation** — `fish/config.local.fish` and `zellij/config.local.kdl` are preserved (the generated `config.kdl` is not) across uninstall (with and without backup restoration); preservation handles missing local files; dry-run does not copy
 - **TestDryRunMode** — backup dry-run makes no filesystem changes
 - **TestRemoveSymlinkRefusesExternal** — symlinks pointing outside the dotfiles dir are not removed
-- **TestRestoreBackupMissing** — restoring a legacy record returns false when no backup exists; dry-run preserves that signal
+- **TestRestoreBackupMissing** — a record with no backup restores nothing; dry-run preserves that signal
 - **TestRecordedBackupRestoration** — no-backup records leave stale `.bak` files alone; exact recorded paths win over newer unrelated numbered backups
 
 ## Test Structure

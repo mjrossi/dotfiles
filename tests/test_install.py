@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from tests._helpers import DotfilesTestCase
 
 from lib.common import (
-    backup_path, create_symlink, discover_backup, is_managed_symlink,
-    restore_backup_at, Logger, StateManager
+    backup_path, create_symlink, is_managed_symlink,
+    Logger, StateManager
 )
 import install
 
@@ -118,68 +118,6 @@ class TestInstallWithExistingConfigs(DotfilesTestCase):
 
         self.assertEqual(backup1.name, "fish.bak")
         self.assertEqual(backup2.name, "fish.bak.1")
-
-
-def _restore_newest(dest, dry_run=False, logger=None):
-    """Legacy restore: discover the newest backup, then restore that exact path."""
-    backup = discover_backup(dest)
-    if backup is None:
-        return False
-    return restore_backup_at(dest, backup, dry_run=dry_run, logger=logger)
-
-
-class TestRestoreBackupNumbered(unittest.TestCase):
-    """Legacy discovery picks the most recent (highest-numbered) backup."""
-
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.config_dir = Path(self.test_dir) / ".config"
-        self.config_dir.mkdir()
-        self.logger = Logger(verbose=False)
-
-    def tearDown(self):
-        shutil.rmtree(self.test_dir)
-
-    def test_restore_picks_highest_numbered_backup(self):
-        """With .bak, .bak.1, .bak.2 -- restore should pick .bak.2 (newest)."""
-        dest = self.config_dir / "fish"
-
-        bak = self.config_dir / "fish.bak"
-        bak.mkdir()
-        (bak / "config.fish").write_text("# oldest")
-
-        bak1 = self.config_dir / "fish.bak.1"
-        bak1.mkdir()
-        (bak1 / "config.fish").write_text("# middle")
-
-        bak2 = self.config_dir / "fish.bak.2"
-        bak2.mkdir()
-        (bak2 / "config.fish").write_text("# newest")
-
-        result = _restore_newest(dest, dry_run=False, logger=self.logger)
-
-        self.assertTrue(result)
-        self.assertTrue(dest.exists())
-        self.assertEqual((dest / "config.fish").read_text(), "# newest")
-        # .bak.2 should be gone (moved to dest), .bak and .bak.1 remain
-        self.assertFalse(bak2.exists())
-        self.assertTrue(bak.exists())
-        self.assertTrue(bak1.exists())
-
-    def test_restore_falls_back_to_bak_when_no_numbered(self):
-        """With only .bak (no numbered), restore should pick .bak."""
-        dest = self.config_dir / "fish"
-
-        bak = self.config_dir / "fish.bak"
-        bak.mkdir()
-        (bak / "config.fish").write_text("# only backup")
-
-        result = _restore_newest(dest, dry_run=False, logger=self.logger)
-
-        self.assertTrue(result)
-        self.assertTrue(dest.exists())
-        self.assertEqual((dest / "config.fish").read_text(), "# only backup")
-        self.assertFalse(bak.exists())
 
 
 class TestZellijSpecialHandling(DotfilesTestCase):
@@ -777,16 +715,18 @@ class TestInstallMainFailures(unittest.TestCase):
 class TestInstallPrunesStaleState(unittest.TestCase):
     """install.main saves state without records for sources it no longer has."""
 
-    def test_stale_record_dropped_and_legacy_record_upgraded(self):
+    def test_stale_record_dropped(self):
         import json
         with tempfile.TemporaryDirectory() as test_dir:
             root = Path(test_dir)
             state_file = root / '.dotfiles-state'
-            state_file.write_text(json.dumps({'version': '1.0', 'installed': [
+            state_file.write_text(json.dumps({'version': '1.1', 'installed': [
                 {'type': 'dir', 'source': 'launchd',
-                 'destination': str(root / 'LaunchAgents'), 'backup_created': False},
+                 'destination': str(root / 'LaunchAgents'),
+                 'backup_created': False, 'backup_path': None},
                 {'type': 'file', 'source': 'gitconfig',
-                 'destination': str(root / '.gitconfig'), 'backup_created': False},
+                 'destination': str(root / '.gitconfig'),
+                 'backup_created': False, 'backup_path': None},
             ]}))
             with mock.patch.object(install, 'CONFIG_DIRS', {}), \
                  mock.patch.object(install, 'CONFIG_FILES', {'gitconfig': root / '.gitconfig'}), \
@@ -806,7 +746,6 @@ class TestInstallPrunesStaleState(unittest.TestCase):
         self.assertEqual(raised.exception.code, 0)
         self.assertEqual(saved['version'], '1.1')
         self.assertEqual([r['source'] for r in saved['installed']], ['gitconfig'])
-        self.assertIn('backup_path', saved['installed'][0])
 
 
 if __name__ == '__main__':

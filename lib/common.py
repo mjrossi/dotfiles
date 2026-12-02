@@ -162,12 +162,9 @@ class StateManager:
                 # must not erase the backup the first install recorded. That
                 # file is still the user's pre-dotfiles content, and uninstall
                 # needs its exact path to put it back.
-                if backup_path is None and not backup_created:
-                    if existing.get('backup_path'):
-                        record['backup_path'] = existing['backup_path']
-                        record['backup_created'] = True
-                    elif existing.get('backup_created') is True:
-                        record['backup_created'] = True
+                if backup_path is None and not backup_created and existing.get('backup_path'):
+                    record['backup_path'] = existing['backup_path']
+                    record['backup_created'] = True
                 self.installations[i] = record
                 return
         self.installations.append(record)
@@ -187,11 +184,9 @@ class StateManager:
     def load(self, logger: Logger | None = None) -> list[dict[str, Any]]:
         """Load state from the JSON file into self.installations and return it.
 
-        Records written by version 1.0 know only that a backup was taken, not
-        what it was called. They are upgraded here, once, by resolving the
-        backup filename with discover_backup() and recording it, so that a
-        file saved afterwards as 1.1 never holds 1.0-shaped records and
-        nothing downstream needs a second, legacy code path.
+        A record owns a backup only through its exact `backup_path`. One
+        without that key (the old 1.0 format) therefore owns none: it never
+        claims a similarly named `.bak` that may belong to the user.
         """
         self.installations = []
         if not self.state_file.exists():
@@ -219,7 +214,7 @@ class StateManager:
             if not self._is_valid_record(record):
                 warn(f"Skipping malformed state record: {record!r}")
                 continue
-            self.installations.append(self._migrate_record(record))
+            self.installations.append(record)
         return self.installations
 
     @staticmethod
@@ -230,16 +225,6 @@ class StateManager:
             and isinstance(record.get('source'), str)
             and isinstance(record.get('destination'), str)
         )
-
-    @staticmethod
-    def _migrate_record(record: dict[str, Any]) -> dict[str, Any]:
-        """Upgrade a 1.0 record (no backup_path key) to the 1.1 shape."""
-        if 'backup_path' in record:
-            return record
-        backup = None
-        if record.get('backup_created') is True:
-            backup = discover_backup(Path(record['destination']))
-        return {**record, 'backup_path': str(backup) if backup is not None else None}
 
     def prune(self, configured_sources: set[str], dotfiles_dir: Path) -> list[dict[str, Any]]:
         """Drop records for sources that are no longer configured.
@@ -294,27 +279,6 @@ def backup_path(path: Path, dry_run: bool = False, logger: Logger | None = None)
         shutil.move(path, backup)
 
     return backup
-
-
-def discover_backup(path: Path) -> Path | None:
-    """
-    Find the newest backup of `path`, or None.
-
-    Only for legacy 1.0 state records, which know that a backup was taken but
-    not what it was named, so the name has to be guessed back: the
-    highest-numbered `.bak.N` is the newest. StateManager.load() calls this
-    once to upgrade such records; records written by this version carry the
-    exact path instead -- see `restore_backup_at`.
-    """
-    counter = 1
-    while Path(f"{path}.bak.{counter}").exists():
-        counter += 1
-
-    if counter > 1:
-        return Path(f"{path}.bak.{counter - 1}")
-    if Path(f"{path}.bak").exists():
-        return Path(f"{path}.bak")
-    return None
 
 
 def restore_backup_at(

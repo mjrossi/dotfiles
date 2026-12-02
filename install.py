@@ -262,7 +262,7 @@ Examples:
     logger.debug(f"Dotfiles directory: {dotfiles_dir}")
 
     # Preserve existing installation records for items that are already
-    # installed (load() also upgrades 1.0 records), and forget records for
+    # installed, and forget records for
     # sources this repo no longer has, unless their symlink is still in place
     # for uninstall to remove.
     state.load(logger)
