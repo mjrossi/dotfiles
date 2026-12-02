@@ -88,10 +88,15 @@ class Logger:
         self.use_color_stdout = sys.stdout.isatty()
         self.use_color_stderr = sys.stderr.isatty()
 
-    def _c(self, code: str, stream: str = "stdout") -> str:
-        """Return color code only when writing to a TTY."""
-        use_color = self.use_color_stderr if stream == "stderr" else self.use_color_stdout
-        return code if use_color else ""
+    def _emit(
+        self, symbol: str, color: str, msg: str, indent: bool = False, to_stderr: bool = False
+    ) -> None:
+        """Print `symbol msg`, colouring the symbol only when the stream is a TTY."""
+        use_color = self.use_color_stderr if to_stderr else self.use_color_stdout
+        if use_color:
+            symbol = f"{color}{symbol}{self._RESET}"
+        prefix = "  " if indent else ""
+        print(f"{prefix}{symbol} {msg}", file=sys.stderr if to_stderr else sys.stdout)
 
     def header(self, msg: str) -> None:
         """Print section header without prefix"""
@@ -99,28 +104,24 @@ class Logger:
 
     def info(self, msg: str, indent: bool = False) -> None:
         """Print informational message in blue"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._BLUE)}ℹ{self._c(self._RESET)} {msg}")
+        self._emit("ℹ", self._BLUE, msg, indent)
 
     def success(self, msg: str, indent: bool = False) -> None:
         """Print success message in green"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._GREEN)}✓{self._c(self._RESET)} {msg}")
+        self._emit("✓", self._GREEN, msg, indent)
 
     def warning(self, msg: str, indent: bool = False) -> None:
         """Print warning message in yellow"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._YELLOW)}⚠{self._c(self._RESET)} {msg}")
+        self._emit("⚠", self._YELLOW, msg, indent)
 
     def error(self, msg: str, indent: bool = False) -> None:
-        """Print error message in red"""
-        prefix = "  " if indent else ""
-        print(f"{prefix}{self._c(self._RED, 'stderr')}✗{self._c(self._RESET, 'stderr')} {msg}", file=sys.stderr)
+        """Print error message in red, to stderr"""
+        self._emit("✗", self._RED, msg, indent, to_stderr=True)
 
     def debug(self, msg: str) -> None:
         """Print debug message in gray (only shown in verbose mode)"""
         if self.verbose:
-            print(f"{self._c(self._GRAY)}[DEBUG]{self._c(self._RESET)} {msg}")
+            self._emit("[DEBUG]", self._GRAY, msg)
 
 
 class StateManager:
@@ -408,15 +409,12 @@ def is_managed_symlink(path: Path, dotfiles_dir: Path) -> bool:
         # repository.
         target = symlink_target(path)
         dotfiles_dir = dotfiles_dir.resolve()
-
-        # is_relative_to avoids the prefix-match pitfall of str.startswith,
-        # e.g. /home/me/dotfiles-old is NOT under /home/me/dotfiles.
-        try:
-            return target.is_relative_to(dotfiles_dir)
-        except ValueError:
-            return False
     except OSError:
         return False
+
+    # is_relative_to avoids the prefix-match pitfall of str.startswith,
+    # e.g. /home/me/dotfiles-old is NOT under /home/me/dotfiles.
+    return target.is_relative_to(dotfiles_dir)
 
 
 def prompt_user(question: str, force: bool = False) -> bool:
